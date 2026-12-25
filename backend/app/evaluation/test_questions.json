@@ -1,0 +1,252 @@
+[
+  {
+    "id": "Q001",
+    "question": "What is the minimum KYC monthly credit limit for a limited KYC account?",
+    "type": "direct_factual",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "KYC",
+    "expected_answer_contains": ["10,000"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q002",
+    "question": "What is the annual credit limit for a Minimum KYC wallet account?",
+    "type": "numerical",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "KYC",
+    "expected_answer_contains": ["1,00,000"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q003",
+    "question": "How long is a Minimum KYC account valid?",
+    "type": "direct_factual",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "KYC",
+    "expected_answer_contains": ["12 months"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q004",
+    "question": "Which two methods does FinBase offer for completing Full KYC?",
+    "type": "direct_factual",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "KYC",
+    "expected_answer_contains": ["Video KYC", "in-person"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q005",
+    "question": "Which official documents count as Officially Valid Documents (OVD) for KYC?",
+    "type": "multi_condition",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "KYC",
+    "expected_answer_contains": ["Aadhaar", "PAN", "Passport", "Voter ID"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q006",
+    "question": "During which hours is Video KYC available?",
+    "type": "direct_factual",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "Video KYC",
+    "expected_answer_contains": ["9", "8"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q007",
+    "question": "What items do I need to keep ready before starting a Video KYC session?",
+    "type": "multi_condition",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "Video KYC",
+    "expected_answer_contains": ["PAN card", "white paper"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q008",
+    "question": "My account hasn't been used for a while. When does an account become inactive and when does it become dormant?",
+    "type": "multi_condition",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "Accounts",
+    "expected_answer_contains": ["12 months", "24 months"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q009",
+    "question": "If I report a fraudulent transaction within 3 days, what is my liability?",
+    "type": "conditional",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "Security",
+    "expected_answer_contains": ["zero liability", "3 days"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q010",
+    "question": "What is the maximum liability for fraud reported between 4 and 7 days?",
+    "type": "numerical",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "Security",
+    "expected_answer_contains": ["5,000"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q011",
+    "question": "What is the FinBase fraud helpline number and email address?",
+    "type": "direct_factual",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "Security",
+    "expected_answer_contains": ["1800"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q012",
+    "question": "Is two-factor authentication required for all transactions?",
+    "type": "conditional",
+    "expected_source": "sample_6.pdf",
+    "expected_section": "Security",
+    "expected_answer_contains": ["2,000"],
+    "is_answerable": true,
+    "category": "kyc_security"
+  },
+  {
+    "id": "Q013",
+    "question": "How do I get a refund when a UPI payment fails but the money is debited from my account?",
+    "type": "direct_factual",
+    "expected_source": "sample_2.pdf",
+    "expected_section": "Refunds",
+    "expected_answer_contains": ["refund"],
+    "is_answerable": true,
+    "category": "payments_upi"
+  },
+  {
+    "id": "Q014",
+    "question": "What are the annual fees and reward points structure of the FinBase credit card?",
+    "type": "multi_condition",
+    "expected_source": "sample_3.pdf",
+    "expected_section": "Credit Card",
+    "expected_answer_contains": ["fee"],
+    "is_answerable": true,
+    "category": "credit_cards"
+  },
+  {
+    "id": "Q015",
+    "question": "What is the minimum balance requirement for a FinBase savings account?",
+    "type": "numerical",
+    "expected_source": "sample_4.pdf",
+    "expected_section": "Savings",
+    "expected_answer_contains": ["minimum balance"],
+    "is_answerable": true,
+    "category": "savings_banking"
+  },
+  {
+    "id": "Q016",
+    "question": "Are there any foreclosure or prepayment charges on FinBase personal loans?",
+    "type": "conditional",
+    "expected_source": "sample_5.pdf",
+    "expected_section": "Personal Loan",
+    "expected_answer_contains": ["foreclosure"],
+    "is_answerable": true,
+    "category": "personal_loans"
+  },
+  {
+    "id": "Q017",
+    "question": "What is the interest rate offered on fixed deposits for senior citizens?",
+    "type": "numerical",
+    "expected_source": "sample_1.pdf",
+    "expected_section": "Fixed Deposit",
+    "expected_answer_contains": ["senior"],
+    "is_answerable": true,
+    "category": "fixed_deposits_wealth"
+  },
+  {
+    "id": "Q018",
+    "question": "Can I compare the interest rates on savings accounts and fixed deposits side by side?",
+    "type": "multi_document",
+    "expected_source": "sample_1.pdf",
+    "expected_section": "Interest",
+    "expected_answer_contains": [],
+    "is_answerable": true,
+    "category": "fixed_deposits_wealth"
+  },
+  {
+    "id": "Q019",
+    "question": "Could you tell me how much interest extra I would earn as a senior citizen on deposits?",
+    "type": "paraphrased",
+    "expected_source": "sample_1.pdf",
+    "expected_section": "Fixed Deposit",
+    "expected_answer_contains": ["senior"],
+    "is_answerable": true,
+    "category": "fixed_deposits_wealth"
+  },
+  {
+    "id": "Q020",
+    "question": "Does FinBase offer home loans?",
+    "type": "unsupported",
+    "expected_source": null,
+    "expected_section": null,
+    "expected_answer_contains": ["couldn't find information"],
+    "is_answerable": false,
+    "category": null
+  },
+  {
+    "id": "Q021",
+    "question": "What are the brokerage fees for stock trading through FinBase?",
+    "type": "unsupported",
+    "expected_source": null,
+    "expected_section": null,
+    "expected_answer_contains": ["couldn't find information"],
+    "is_answerable": false,
+    "category": null
+  },
+  {
+    "id": "Q022",
+    "question": "Can I open a joint savings account with my spouse at FinBase?",
+    "type": "unsupported",
+    "expected_source": null,
+    "expected_section": null,
+    "expected_answer_contains": ["couldn't find information"],
+    "is_answerable": false,
+    "category": null
+  },
+  {
+    "id": "Q023",
+    "question": "What credit score do I need to qualify for the gold credit card?",
+    "type": "unsupported",
+    "expected_source": null,
+    "expected_section": null,
+    "expected_answer_contains": ["couldn't find information"],
+    "is_answerable": false,
+    "category": null
+  },
+  {
+    "id": "Q024",
+    "question": "What is the interest rate on fixed deposits for senior citizens, and is two-factor authentication mandatory for high-value transactions?",
+    "type": "multi_document",
+    "expected_source": "sample_1.pdf",
+    "expected_section": "Fixed Deposit",
+    "expected_answer_contains": ["senior"],
+    "is_answerable": true,
+    "category": "fixed_deposits_wealth"
+  },
+  {
+    "id": "Q025",
+    "question": "And what about the rates for regular customers?",
+    "type": "paraphrased",
+    "expected_source": "sample_1.pdf",
+    "expected_section": "Fixed Deposit",
+    "expected_answer_contains": [],
+    "is_answerable": true,
+    "category": "fixed_deposits_wealth"
+  }
+]
