@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Copy, Check, ShieldCheck, ShieldAlert, FileText } from 'lucide-react';
+import { Copy, Check, ShieldCheck, ShieldAlert } from 'lucide-react';
 import type { ChatMessage } from '../types';
 import SourceCard from './SourceCard';
 

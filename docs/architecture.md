@@ -35,8 +35,9 @@ Every chunk carries: `document_name`, `page_number`, `category`, `section_headin
 ## Retrieval
 
 - The query is embedded with the same model.
-- `top_k × 2` nearest chunks are fetched, then filtered by `similarity = 1 − distance ≥ RELEVANCE_THRESHOLD`, deduplicated, and truncated to `top_k`.
-- If nothing survives the filter, the assistant abstains (grounded = false).
+- `top_k × 3` nearest chunks are fetched, then filtered by `similarity = 1 − cosine_distance ≥ RELEVANCE_THRESHOLD`, deduplicated, and truncated to `top_k`.
+- If no candidate reaches the primary cutoff, the best candidate is accepted only if it reaches `MIN_RELEVANCE_THRESHOLD`; otherwise the assistant abstains (grounded = false). This preserves a relevance guard without turning valid paraphrases into false abstentions.
+- Retrieval logs record the original/reformulated query, candidate scores, and thresholds for diagnosis.
 
 ## Generation
 

@@ -1,3 +1,6 @@
+import logging
+import uuid
+
 from fastapi import APIRouter, HTTPException
 
 from ..schemas.chat_schema import ChatRequest, ChatResponse, SourceReference
@@ -8,6 +11,7 @@ from ..services.vector_store import get_vector_store
 from ..config import get_settings
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
+logger = logging.getLogger("finbase.chat")
 
 
 @router.post("", response_model=ChatResponse)
@@ -15,21 +19,25 @@ def chat(request: ChatRequest):
     settings = get_settings()
     memory = get_memory()
     conversation_id = request.conversation_id or ""
-    created_new = not conversation_id
-    if created_new:
-        import uuid
-
+    if not conversation_id:
         conversation_id = str(uuid.uuid4())
 
     standalone_question = memory.reformulate_query(conversation_id, request.question)
 
     store = get_vector_store(settings.chroma_db_path)
-    retrieved = retrieve(
-        standalone_question,
-        store,
-        top_k=settings.top_k,
-        relevance_threshold=settings.relevance_threshold,
-    )
+    try:
+        retrieved = retrieve(
+            standalone_question,
+            store,
+            top_k=settings.top_k,
+            relevance_threshold=settings.relevance_threshold,
+            min_relevance_threshold=settings.min_relevance_threshold,
+        )
+    except Exception as exc:
+        logger.exception("retrieval failed for question=%r", standalone_question)
+        raise HTTPException(status_code=503, detail="The knowledge base is temporarily unavailable.") from exc
+
+    logger.info("question=%r rewritten=%r sources=%d", request.question, standalone_question, len(retrieved))
 
     llm = get_llm_service(settings.gemini_api_key, settings.llm_model)
     result = llm.generate_answer(request.question, retrieved)

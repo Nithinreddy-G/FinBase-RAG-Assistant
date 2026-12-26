@@ -59,6 +59,7 @@ export default function App() {
       setIsLoading(true);
       try {
         const response = await sendChatMessage(question, conversationId);
+        setIsConnected(true);
         setConversationId(response.conversation_id);
         setMessages((prev) =>
           prev.map((m) =>
@@ -74,13 +75,14 @@ export default function App() {
           )
         );
       } catch (err) {
+        setIsConnected(false);
+        const errorMessage = err instanceof Error ? err.message : 'The backend request failed.';
         setMessages((prev) =>
           prev.map((m) =>
             m.id === loadingId
               ? {
                   ...m,
-                  content:
-                    'Sorry, I could not reach the FinBase server. Please check that the backend is running and try again.',
+                  content: `I could not complete that request. ${errorMessage}`,
                   grounded: false,
                   isLoading: false,
                 }

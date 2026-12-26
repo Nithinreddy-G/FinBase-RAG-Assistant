@@ -1,5 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -9,8 +10,7 @@ from .schemas.chat_schema import HealthResponse
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("finbase")
-
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 
 @asynccontextmanager
@@ -24,49 +24,37 @@ async def lifespan(app: FastAPI):
         from .services.vector_store import get_vector_store
 
         store = get_vector_store(settings.chroma_db_path)
-        if store.collection.count() == 0:
-            logger.info("Vector store empty - running initial ingestion")
+        if store.collection.count() == 0 or store.needs_reindex:
             from .routes.documents import run_ingestion
 
             result = run_ingestion()
-            logger.info("Startup ingestion: %s", result.message)
+            logger.info("startup ingestion: %s", result.message)
         else:
-            logger.info("Vector store already populated (%d chunks)", store.collection.count())
+            logger.info("vector store ready with %d chunks", store.collection.count())
     except Exception as exc:
-        logger.error("Startup ingestion failed: %s", exc)
+        logger.exception("startup ingestion failed: %s", exc)
     yield
 
 
-app = FastAPI(
-    title="FinBase Customer Support API",
-    version=APP_VERSION,
-    lifespan=lifespan,
-)
-
+app = FastAPI(title="FinBase Customer Support API", version=APP_VERSION, lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[get_settings().frontend_origin],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=get_settings().allowed_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
-
 app.include_router(documents.router)
 app.include_router(chat.router)
 
 
 @app.get("/")
 def root():
-    return {
-        "name": "FinBase Customer Support API",
-        "version": APP_VERSION,
-        "docs": "/docs",
-        "health": "/health",
-    }
+    return {"name": "FinBase Customer Support API", "version": APP_VERSION, "docs": "/docs", "health": "/health"}
 
 
 @app.get("/health", response_model=HealthResponse)
-def health():
+def health() -> HealthResponse:
     settings = get_settings()
     vector_store_ready = False
     try:
@@ -74,7 +62,7 @@ def health():
 
         vector_store_ready = get_vector_store(settings.chroma_db_path).collection.count() > 0
     except Exception:
-        pass
+        logger.exception("health check could not inspect vector store")
     return HealthResponse(
         status="ok",
         version=APP_VERSION,

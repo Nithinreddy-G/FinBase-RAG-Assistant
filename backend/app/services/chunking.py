@@ -1,23 +1,20 @@
 import re
-from typing import List, Dict
+from typing import Dict, List
+
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from .preprocessing import extract_section_heading, extract_policy_reference
+from .preprocessing import extract_policy_reference, extract_section_heading
 
 
 def _split_paragraphs(text: str) -> List[str]:
-    return [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+    return [paragraph for paragraph in re.split(r"\n\s*\n", text) if paragraph.strip()]
 
 
 def _is_faq_pair(block: str) -> bool:
     return bool(re.match(r"^\s*Q\.?\s*\d+", block, flags=re.IGNORECASE)) and "?" in block
 
 
-def chunk_pages(
-    pages: List[Dict],
-    chunk_size: int = 700,
-    chunk_overlap: int = 100,
-) -> List[Dict]:
+def chunk_pages(pages: List[Dict], chunk_size: int = 700, chunk_overlap: int = 100) -> List[Dict]:
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
@@ -31,9 +28,7 @@ def chunk_pages(
             continue
         document_name = page["document_name"]
         page_number = page["page_number"]
-
         blocks = _split_paragraphs(text)
-        # Keep FAQ Q&A pairs intact by treating each pair as its own chunk unit
         units: List[str] = []
         buffer = ""
         for block in blocks:
@@ -45,15 +40,15 @@ def chunk_pages(
         if buffer.strip():
             units.append(buffer)
 
+        page_chunk_index = 0
         for unit in units:
-            pieces = splitter.split_text(unit) or [unit]
-            for idx, piece in enumerate(pieces):
+            for piece in splitter.split_text(unit) or [unit]:
                 piece = piece.strip()
                 if len(piece) < 40:
                     continue
                 chunks.append(
                     {
-                        "chunk_id": f"{document_name}_p{page_number}_c{idx}",
+                        "chunk_id": f"{document_name}_p{page_number}_c{page_chunk_index}",
                         "text": piece,
                         "document_name": document_name,
                         "page_number": page_number,
@@ -62,6 +57,7 @@ def chunk_pages(
                         "policy_reference": extract_policy_reference(piece),
                     }
                 )
+                page_chunk_index += 1
     return chunks
 
 

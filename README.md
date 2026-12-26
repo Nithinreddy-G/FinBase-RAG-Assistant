@@ -72,7 +72,7 @@ ChromaDB `PersistentClient` persisted to `CHROMA_DB_PATH` (default `./chroma_db`
 
 ## 10. Retrieval Strategy
 
-Retrieve `TOP_K × 2` candidates, filter by `similarity ≥ RELEVANCE_THRESHOLD`, deduplicate, truncate to `TOP_K`. If nothing passes, the assistant abstains without calling the LLM.
+Retrieve `TOP_K × 3` candidates, filter by `similarity ≥ RELEVANCE_THRESHOLD`, deduplicate, and truncate to `TOP_K`. If no candidate reaches the primary cutoff, the best candidate is accepted only when it reaches `MIN_RELEVANCE_THRESHOLD`; otherwise the assistant abstains without calling the LLM. Retrieval logs include the original/reformulated question, candidate count, scores, and thresholds.
 
 ## 11. LLM & Prompt Strategy
 
@@ -158,8 +158,9 @@ cp .env.example .env                              # optional: VITE_BACKEND_API_U
 | `FRONTEND_ORIGIN` | backend | `http://localhost:5173` | CORS origin |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | backend | `700` / `100` | Chunking |
 | `TOP_K` | backend | `4` | Retrieval count |
-| `RELEVANCE_THRESHOLD` | backend | `0.7` | Min similarity |
-| `VITE_BACKEND_API_URL` | frontend | `http://localhost:8000` | Backend base URL |
+| `RELEVANCE_THRESHOLD` | backend | `0.45` | Primary similarity cutoff |
+| `MIN_RELEVANCE_THRESHOLD` | backend | `0.32` | Calibrated fallback cutoff |
+| `VITE_BACKEND_API_URL` | frontend | blank locally | Public FastAPI URL when frontend is deployed separately |
 
 ## 17. Running Locally
 
@@ -169,6 +170,9 @@ uvicorn app.main:app --reload --port 8000
 
 # Terminal 2 — frontend
 npm run dev
+
+# Local Vite requests use its proxy to forward /api and /health to localhost:8000.
+# A separately hosted frontend must be built with VITE_BACKEND_API_URL set to the public backend URL.
 ```
 
 On first start the backend automatically ingests the PDFs (skipped on later starts).
@@ -187,8 +191,9 @@ See [docs/evaluation.md](docs/evaluation.md). Run with `python app/evaluation/ev
 
 ## 20. Deployment
 
-- **Frontend** — any static host (Vercel, Netlify, Cloudflare Pages). Build with `npm run build`, set `VITE_BACKEND_API_URL` to your backend's public URL.
-- **Backend** — a Python host (Render, Railway, Fly.io): start command `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. **Attach a persistent disk** and point `CHROMA_DB_PATH` at it so the vector store survives restarts. Set `GEMINI_API_KEY`, `LLM_MODEL`, `FRONTEND_ORIGIN` (your frontend URL), and the other env vars above.
+- **Frontend** — any static host (Vercel, Netlify, Cloudflare Pages). Build with `VITE_BACKEND_API_URL` set to the public FastAPI URL; a deployed frontend cannot reach a backend running on a developer's `localhost`.
+- **Backend** — a Python host (Render, Railway, Fly.io): start command `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. **Attach a persistent disk** and point `CHROMA_DB_PATH` at it so the vector store survives restarts. Set `GEMINI_API_KEY`, `LLM_MODEL`, and `FRONTEND_ORIGIN` or `FRONTEND_ORIGINS` to the deployed frontend origin.
+- On the first start after this repair, the backend detects the older chunking index version and automatically re-indexes the PDFs once. This is required to remove legacy chunk-ID collisions.
 - **Note about this sandbox** — the in-browser preview can only run the React frontend; Python cannot execute here. To see the full working system, run the backend locally or on a Python host as above.
 
 ## 21. Design Decisions

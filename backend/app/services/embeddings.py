@@ -1,8 +1,10 @@
-from typing import List
+from typing import List, Optional
+
 from sentence_transformers import SentenceTransformer
 
 MODEL_NAME = "all-MiniLM-L6-v2"
-_model = None
+EMBEDDING_DIMENSION = 384
+_model: Optional[SentenceTransformer] = None
 
 
 def get_model() -> SentenceTransformer:
@@ -13,9 +15,20 @@ def get_model() -> SentenceTransformer:
 
 
 def encode_texts(texts: List[str]) -> List[List[float]]:
-    model = get_model()
-    embeddings = model.encode(texts, show_progress_bar=False)
-    return [e.tolist() for e in embeddings]
+    if not texts:
+        return []
+    embeddings = get_model().encode(
+        texts,
+        show_progress_bar=False,
+        normalize_embeddings=True,
+        convert_to_numpy=True,
+    )
+    result = [embedding.tolist() for embedding in embeddings]
+    if any(len(embedding) != EMBEDDING_DIMENSION for embedding in result):
+        raise RuntimeError(
+            f"Embedding model returned an unexpected dimension; expected {EMBEDDING_DIMENSION}."
+        )
+    return result
 
 
 def encode_single(text: str) -> List[float]:
