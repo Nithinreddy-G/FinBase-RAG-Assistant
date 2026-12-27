@@ -21,7 +21,7 @@ Built for the ARTH / NxtWave "Python Full Stack Developer" take-home assignment.
                      ┌────────────────────┼──────────────────────┐
                      ▼                    ▼                      ▼
              Document loader      Embedding model          LLM (Gemini)
-             (PyMuPDF)             (ChromaDB ONNX MiniLM)   grounded prompt
+             (PyMuPDF)             (Gemini embedding API)   grounded prompt
                      │                    │                      ▲
                      ▼                    ▼                      │
               Preprocessing  ──▶  Chunking (LangChain)  ──▶  ChromaDB
@@ -33,7 +33,7 @@ Built for the ARTH / NxtWave "Python Full Stack Developer" take-home assignment.
 1. `document_loader.py` — extracts text per page from the six PDFs via PyMuPDF, tagging every page with `source`, `page`, `category`.
 2. `preprocessing.py` — cleans whitespace, strips page-number lines, rejoins broken lines, and fixes a real extraction artifact found in these PDFs (see §7).
 3. `chunking.py` — splits cleaned text into overlapping ~700-character chunks (LangChain `RecursiveCharacterTextSplitter`), attaching the nearest preceding section heading to each chunk.
-4. `embeddings.py` — embeds chunks/queries with `all-MiniLM-L6-v2` via ChromaDB's bundled ONNX runtime build (not PyTorch — deliberately chosen to fit free-tier hosting's RAM limits; see §6), loaded once and cached.
+4. `embeddings.py` — embeds chunks/queries via Gemini's hosted embedding API (`models/embedding-001`), using the same `google-generativeai` SDK/API key already required for chat generation — no local model download, so no PyTorch/ONNX memory footprint (deliberately chosen to fit free-tier hosting's RAM limits; see §6). Batches requests and retries with backoff on rate limits.
 5. `vector_store.py` — persists chunk embeddings + metadata in ChromaDB; skips re-indexing when the source PDFs haven't changed (fingerprinted by size+mtime).
 6. `retriever.py` — embeds the question, does a cosine-similarity search, applies a relevance-distance threshold (so irrelevant questions get **no** chunks back), with an optional soft category hint.
 7. `llm_service.py` — builds a strict grounded prompt (no outside knowledge, preserve exact figures, abstain if ungrounded), calls Gemini, and builds the **sources** list from actual retrieved metadata (never from LLM text — this prevents invented citations).
@@ -51,7 +51,7 @@ Built for the ARTH / NxtWave "Python Full Stack Developer" take-home assignment.
 | Backend framework | FastAPI |
 | PDF parsing | PyMuPDF (fitz) |
 | Chunking | LangChain `RecursiveCharacterTextSplitter` |
-| Embeddings | `all-MiniLM-L6-v2` via ChromaDB's bundled ONNX runtime (local, free, no PyTorch) |
+| Embeddings | Gemini hosted embedding API (`models/embedding-001`) — no local model, no PyTorch |
 | Vector DB | ChromaDB (persistent, local file-based) |
 | LLM | Google Gemini (`gemini-1.5-flash`, free tier) |
 | Frontend | React 18 + Vite |
@@ -216,9 +216,12 @@ Reports indexed chunk count — use it to confirm indexing succeeded on deploy.
 > **Memory on free-tier hosting**: Render's free plan caps services at 512MB
 > RAM. An earlier version of this project used Sentence Transformers for
 > embeddings, which pulls in PyTorch — whose own import/runtime footprint
-> alone exceeded that limit and the deploy was OOM-killed. Swapping to
-> ChromaDB's bundled ONNX build of the same `all-MiniLM-L6-v2` model
-> (onnxruntime, no PyTorch) fixed it with no change in embedding quality.
+> alone exceeded that limit and the deploy was OOM-killed. Embedding via
+> Gemini's hosted API instead (the same SDK/key already used for chat) avoids
+> any local model download or PyTorch/ONNX runtime, so indexing stays well
+> under the memory cap with no change in embedding quality. It does mean
+> indexing is rate-limited by Gemini's free-tier quota, so startup indexing
+> batches requests (50 chunks/batch) with backoff retries on 429s.
 > Also pin `PYTHON_VERSION=3.12.7` in Render's environment variables — its
 > newer default Python builds can predate prebuilt wheels for some pinned
 > dependencies (e.g. `pydantic-core`), forcing a from-source build that

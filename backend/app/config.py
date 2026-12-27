@@ -17,8 +17,11 @@ class Settings:
     llm_api_key: str = os.getenv("LLM_API_KEY", "")
     llm_model: str = os.getenv("LLM_MODEL", "gemini-1.5-flash")
 
-    # Embeddings
-    embedding_model: str = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+    # Embeddings — Gemini's hosted embedding API (no local model download,
+    # so no PyTorch/ONNX memory footprint; matters on free-tier hosting's
+    # 512MB RAM cap). Uses the same google-generativeai SDK/API key as chat.
+    embedding_model: str = os.getenv("EMBEDDING_MODEL", "models/embedding-001")
+    embedding_dimensions: int = int(os.getenv("EMBEDDING_DIMENSIONS", "768"))
 
     # Vector store
     vector_db_path: str = os.getenv("VECTOR_DB_PATH", str(BASE_DIR / "vector_store"))
