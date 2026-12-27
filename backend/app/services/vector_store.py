@@ -21,7 +21,7 @@ from app.services.preprocessing import clean_records
 
 
 FINGERPRINT_ID = "__fingerprint__"
-STORAGE_BATCH_SIZE = 50
+STORAGE_BATCH_SIZE = 5
 
 
 def _chunk_id(chunk: Chunk, index: int) -> str:
@@ -206,3 +206,4 @@ if __name__ == "__main__":
     n = build_index()
     print(f"Index contains {n} document chunks.")
     print("Collection count:", get_collection().count())
+
