@@ -1,7 +1,10 @@
+
 """
-Step 5 of the RAG pipeline: persist chunk embeddings + metadata in ChromaDB,
-and avoid re-indexing from scratch every time the application starts.
+Step 5 of the RAG pipeline:
+Generate embeddings in batches and save each batch immediately.
+Supports resuming an interrupted indexing operation.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -17,27 +20,35 @@ from app.services.embeddings import embed_texts
 from app.services.preprocessing import clean_records
 
 
+FINGERPRINT_ID = "__fingerprint__"
+STORAGE_BATCH_SIZE = 50
+
+
 def _chunk_id(chunk: Chunk, index: int) -> str:
-    """Deterministic ID so re-indexing the same content doesn't duplicate it."""
-    key = f"{chunk.metadata.get('source')}|{chunk.metadata.get('page')}|{index}|{chunk.text[:50]}"
+    """Create a stable ID for each chunk."""
+    key = (
+        f"{chunk.metadata.get('source')}|"
+        f"{chunk.metadata.get('page')}|"
+        f"{index}|{chunk.text[:50]}"
+    )
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
 
 
 def _source_fingerprint(data_dir: str) -> str:
-    """
-    Hash the six PDFs' sizes + mtimes so we can detect whether the source
-    documents changed since the last indexing run, instead of blindly
-    re-indexing (or blindly skipping) every time the app starts.
-    """
+    """Identify changes in source PDF files."""
     hasher = hashlib.sha256()
+
     if not os.path.isdir(data_dir):
         return "no-data-dir"
+
     for filename in sorted(os.listdir(data_dir)):
-        if not filename.lower().endswith(".pdf"):
-            continue
-        path = os.path.join(data_dir, filename)
-        stat = os.stat(path)
-        hasher.update(f"{filename}:{stat.st_size}:{int(stat.st_mtime)}".encode())
+        if filename.lower().endswith(".pdf"):
+            path = os.path.join(data_dir, filename)
+            stat = os.stat(path)
+            hasher.update(
+                f"{filename}:{stat.st_size}:{stat.st_mtime_ns}".encode()
+            )
+
     return hasher.hexdigest()
 
 
@@ -48,52 +59,64 @@ def get_chroma_client() -> chromadb.PersistentClient:
 
 
 def get_collection():
-    client = get_chroma_client()
-    return client.get_or_create_collection(
+    return get_chroma_client().get_or_create_collection(
         name=settings.vector_db_collection,
         metadata={"hnsw:space": "cosine"},
+        embedding_function=None,
     )
 
 
+def _get_stored_fingerprint(collection) -> str | None:
+    """Return the fingerprint marker if indexing was completed."""
+    result = collection.get(
+        ids=[FINGERPRINT_ID],
+        include=["metadatas"],
+    )
+
+    if result["metadatas"]:
+        return result["metadatas"][0].get("fingerprint")
+
+    return None
+
+
 def is_indexed(expected_fingerprint: str | None = None) -> bool:
-    """Check whether the collection already has data and (optionally) matches
-    the current source document fingerprint."""
+    """Check whether the current source documents are already indexed."""
     collection = get_collection()
-    count = collection.count()
-    if count == 0:
+
+    if collection.count() == 0:
         return False
+
+    stored = _get_stored_fingerprint(collection)
+
     if expected_fingerprint is None:
-        return True
-    try:
-        stored = collection.get(ids=["__fingerprint__"], include=["metadatas"])
-        stored_fp = (
-            stored["metadatas"][0].get("fingerprint")
-            if stored["metadatas"]
-            else None
-        )
-        return stored_fp == expected_fingerprint
-    except Exception:  # noqa: BLE001
-        return False
+        return stored is not None
+
+    return stored == expected_fingerprint
 
 
 def build_index(force: bool = False) -> int:
     """
-    Load, clean, chunk, embed and store the six PDFs in ChromaDB.
+    Build the vector index in small storage batches.
 
-    Skips re-indexing if the source PDFs haven't changed since the last
-    run, unless force=True. Returns the number of chunks indexed.
+    Already saved chunks are skipped when resuming an interrupted build.
+    The completion marker is written only after every chunk is stored.
     """
+
     fingerprint = _source_fingerprint(settings.data_dir)
     collection = get_collection()
 
     if not force and is_indexed(fingerprint):
-        print("[vector_store] Index is up to date — skipping re-indexing.")
-        return collection.count()
+        print("[vector_store] Index is already up to date.")
+        return collection.count() - 1
 
-    if collection.count() > 0:
-        print("[vector_store] Source documents changed — rebuilding index.")
-        client = get_chroma_client()
-        client.delete_collection(settings.vector_db_collection)
+    stored_fingerprint = _get_stored_fingerprint(collection)
+
+    # A completed index for different PDFs must be rebuilt.
+    if stored_fingerprint is not None and stored_fingerprint != fingerprint:
+        print("[vector_store] Source PDFs changed. Rebuilding index.")
+        get_chroma_client().delete_collection(
+            settings.vector_db_collection
+        )
         collection = get_collection()
 
     raw_records = load_all_pdfs()
@@ -103,34 +126,83 @@ def build_index(force: bool = False) -> int:
     if not chunks:
         raise RuntimeError("No chunks produced from the supplied PDFs.")
 
-    texts = [c.text for c in chunks]
-    embeddings = embed_texts(texts)
-    ids = [_chunk_id(c, i) for i, c in enumerate(chunks)]
-    metadatas = [c.metadata for c in chunks]
+    ids = [_chunk_id(chunk, i) for i, chunk in enumerate(chunks)]
 
-    batch_size = 100
-    for start in range(0, len(ids), batch_size):
-        end = start + batch_size
-        collection.add(
-            ids=ids[start:end],
-            embeddings=embeddings[start:end],
-            documents=texts[start:end],
-            metadatas=metadatas[start:end],
+    # Get IDs already saved by an earlier interrupted run.
+    existing_result = collection.get(include=[])
+    existing_ids = set(existing_result["ids"])
+
+    total_chunks = len(chunks)
+    saved_count = sum(1 for chunk_id in ids if chunk_id in existing_ids)
+
+    print(
+        f"[vector_store] Found {saved_count} already saved "
+        f"out of {total_chunks} chunks."
+    )
+
+    # Embed and save only chunks that are not yet stored.
+    for start in range(0, total_chunks, STORAGE_BATCH_SIZE):
+        batch_chunks = chunks[start:start + STORAGE_BATCH_SIZE]
+        batch_ids = ids[start:start + STORAGE_BATCH_SIZE]
+
+        new_items = [
+            (chunk, chunk_id)
+            for chunk, chunk_id in zip(batch_chunks, batch_ids)
+            if chunk_id not in existing_ids
+        ]
+
+        if not new_items:
+            continue
+
+        new_chunks = [item[0] for item in new_items]
+        new_ids = [item[1] for item in new_items]
+        new_texts = [chunk.text for chunk in new_chunks]
+        new_metadatas = [chunk.metadata for chunk in new_chunks]
+
+        print(
+            f"[vector_store] Embedding and saving "
+            f"{len(new_ids)} chunks..."
         )
 
-    # Record the fingerprint so future starts can skip re-indexing.
-    collection.add(
-        ids=["__fingerprint__"],
-        embeddings=[[0.0] * len(embeddings[0])],
+        embeddings = embed_texts(new_texts)
+
+        # Save immediately after successful embedding generation.
+        collection.add(
+            ids=new_ids,
+            embeddings=embeddings,
+            documents=new_texts,
+            metadatas=new_metadatas,
+        )
+
+        existing_ids.update(new_ids)
+        saved_count += len(new_ids)
+
+        print(
+            f"[vector_store] Saved {saved_count}/{total_chunks} chunks."
+        )
+
+    if saved_count != total_chunks:
+        raise RuntimeError(
+            f"Index incomplete: saved {saved_count}/{total_chunks} chunks."
+        )
+
+    # Add completion marker only after all chunks are saved.
+    collection.upsert(
+        ids=[FINGERPRINT_ID],
+        embeddings=[[0.0] * settings.embedding_dimensions],
         documents=["__fingerprint_marker__"],
         metadatas=[{"fingerprint": fingerprint}],
     )
 
-    print(f"[vector_store] Indexed {len(ids)} chunks from {len(cleaned_records)} pages.")
-    return len(ids)
+    print(
+        f"[vector_store] Successfully indexed "
+        f"{total_chunks} chunks from {len(cleaned_records)} pages."
+    )
+
+    return total_chunks
 
 
 if __name__ == "__main__":
-    n = build_index(force=True)
-    print(f"Index built with {n} chunks.")
+    n = build_index()
+    print(f"Index contains {n} document chunks.")
     print("Collection count:", get_collection().count())
