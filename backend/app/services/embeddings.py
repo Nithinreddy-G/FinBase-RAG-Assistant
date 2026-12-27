@@ -113,5 +113,8 @@ def embed_query(text: str) -> list[float]:
 
 
 if __name__ == "__main__":
-    vec = embed_query("What are the personal loan foreclosure charges?")
-    print("Embedding dimension:", len(vec))
+    vector = embed_query(
+        "What are the personal loan foreclosure charges?"
+    )
+
+    print("Embedding dimension:", len(vector))
