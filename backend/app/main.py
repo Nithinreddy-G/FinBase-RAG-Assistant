@@ -1,11 +1,11 @@
 """
 FinBase Customer Support Assistant — FastAPI entrypoint.
 
-Builds/validates the vector index on startup (skipping re-indexing when the
-six source PDFs are unchanged), then serves the chat API.
+Starts the API immediately and builds the vector index
+in a background thread.
 """
-from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -15,21 +15,36 @@ from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.routes import chat
-from app.services.vector_store import build_index
+from app.services.vector_store import build_index, get_collection
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("finbase.main")
 
 
+def index_documents(app: FastAPI):
+    try:
+        app.state.index_status = "indexing"
+        count = build_index()
+        app.state.index_status = "ready"
+        logger.info("Successfully indexed %s chunks.", count)
+
+    except Exception:
+        app.state.index_status = "error"
+        logger.exception("Background indexing failed.")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    try:
-        build_index()
-    except Exception as exc:  # noqa: BLE001
-        # Don't crash the whole app if indexing fails at boot (e.g. missing
-        # PDFs on a fresh deploy) — surface it clearly instead, and let
-        # /health report it.
-        logger.error("Failed to build/verify vector index on startup: %s", exc)
+
+    app.state.index_status = "indexing"
+
+    # Run indexing without blocking server startup.
+    asyncio.create_task(
+        asyncio.to_thread(index_documents, app)
+    )
+
+    logger.info("API starting. Document indexing runs in background.")
+
     yield
 
 
@@ -40,7 +55,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-allowed_origins = [o.strip() for o in settings.frontend_url.split(",") if o.strip()]
+allowed_origins = [
+    o.strip()
+    for o in settings.frontend_url.split(",")
+    if o.strip()
+]
 
 app.add_middleware(
     CORSMiddleware,
@@ -54,25 +73,44 @@ app.include_router(chat.router)
 
 
 @app.exception_handler(Exception)
-def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+def unhandled_exception_handler(
+    request: Request, exc: Exception
+) -> JSONResponse:
+
     logger.exception("Unhandled error on %s", request.url.path)
+
     return JSONResponse(
         status_code=500,
-        content={"detail": "An unexpected error occurred. Please try again."},
+        content={
+            "detail": "An unexpected error occurred. Please try again."
+        },
     )
 
 
 @app.get("/")
-def home() -> dict:
+def home():
     return {"message": "FinBase API is running"}
 
 
 @app.get("/health")
-def health() -> dict:
-    from app.services.vector_store import get_collection
+def health():
 
     try:
         count = get_collection().count()
-        return {"status": "ok", "indexed_chunks": count}
-    except Exception as exc:  # noqa: BLE001
-        return {"status": "error", "detail": str(exc)}
+
+        # Exclude the fingerprint marker.
+        indexed_chunks = max(0, count - 1) if count else 0
+
+        return {
+            "status": "ok",
+            "index_status": app.state.index_status,
+            "indexed_chunks": indexed_chunks
+        }
+
+    except Exception as exc:
+
+        return {
+            "status": "error",
+            "index_status": app.state.index_status,
+            "detail": str(exc)
+        }
