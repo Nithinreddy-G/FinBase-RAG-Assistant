@@ -1,13 +1,14 @@
 """
 Shared pytest fixtures.
 
-The real embedding model (ChromaDB's bundled ONNX all-MiniLM-L6-v2) needs an
-internet download on first use. To keep unit tests fast and runnable
-offline/in CI, we patch `embed_texts` / `embed_query` with a deterministic
+The real embedding model (Gemini's hosted embedding API) needs network access
+and a valid API key. To keep unit tests fast and runnable offline/in CI, we
+patch `app.services.embeddings._embed_batch` — the single choke point both
+`embed_texts` and `embed_query` call through — with a deterministic
 hash-based embedding that behaves consistently (same text -> same vector)
 without any network call. Integration tests that need real semantic
 retrieval quality should be run manually with
-`python -m app.evaluation.evaluate` once the real model is available.
+`python -m app.evaluation.evaluate` once a real Gemini API key is available.
 """
 import hashlib
 import os
@@ -26,30 +27,29 @@ def _fake_vector(text: str, dim: int = 32) -> list[float]:
     return [(b - 128) / 128.0 for b in raw]
 
 
-class _FakeModel:
+def _fake_embed_batch(texts, task_type="RETRIEVAL_DOCUMENT"):
     """
-    Stand-in for ChromaDB's DefaultEmbeddingFunction that needs no network
-    access. Matches its callable interface: fn(list[str]) -> list[vector].
+    Stand-in for `embeddings._embed_batch` that needs no network access and
+    no API key. Matches its real signature/shape: list[str] -> list[vector].
     """
-
-    def __call__(self, texts):
-        if isinstance(texts, str):
-            texts = [texts]
-        return [_fake_vector(t) for t in texts]
+    if isinstance(texts, str):
+        texts = [texts]
+    return [_fake_vector(t) for t in texts]
 
 
 @pytest.fixture(autouse=True)
 def patch_embeddings(monkeypatch):
     """
-    Patch at the single choke point (get_embedding_model) so every module
-    that already imported embed_texts/embed_query — app.services.embeddings,
-    vector_store, retriever — transparently uses the fake model, with no
-    network call and no per-module re-patching needed.
+    Patch at the single choke point (_embed_batch) so every module that
+    already imported embed_texts/embed_query — app.services.embeddings,
+    vector_store, retriever — transparently uses the fake embedder, with no
+    network call, no API key required, and no per-module re-patching needed.
     """
     from app.services import embeddings
 
-    embeddings.get_embedding_model.cache_clear()
-    monkeypatch.setattr(embeddings, "get_embedding_model", lambda: _FakeModel())
+    embeddings._ensure_configured.cache_clear()
+    monkeypatch.setattr(embeddings, "_ensure_configured", lambda: True)
+    monkeypatch.setattr(embeddings, "_embed_batch", _fake_embed_batch)
     yield
 
 
