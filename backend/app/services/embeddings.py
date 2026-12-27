@@ -1,29 +1,35 @@
 """
 Step 4 of the RAG pipeline: generate embeddings for document chunks and
-customer queries using the same Sentence Transformers model, loaded once
-and reused (never reloaded per-request).
+customer queries.
+
+Uses ChromaDB's bundled ONNX build of all-MiniLM-L6-v2 (via onnxruntime)
+rather than the Sentence Transformers / PyTorch package. Same model, same
+384-dim output, same retrieval quality — but PyTorch's own memory footprint
+alone exceeds the 512MB RAM ceiling on free-tier hosting (Render's free
+plan), so this avoids importing torch entirely. The model file itself is
+downloaded once (from Chroma's model host) and cached locally.
 """
 from __future__ import annotations
 
 from functools import lru_cache
 
-from sentence_transformers import SentenceTransformer
+from chromadb.utils import embedding_functions
 
 from app.config import settings
 
 
 @lru_cache(maxsize=1)
-def get_embedding_model() -> SentenceTransformer:
-    """Load the embedding model once per process and cache it."""
-    print(f"[embeddings] Loading embedding model: {settings.embedding_model}")
-    return SentenceTransformer(settings.embedding_model)
+def get_embedding_model():
+    """Load the embedding function once per process and cache it."""
+    print(f"[embeddings] Loading embedding model: {settings.embedding_model} (ONNX runtime)")
+    return embedding_functions.DefaultEmbeddingFunction()
 
 
 def embed_texts(texts: list[str]) -> list[list[float]]:
     """Embed a batch of document chunks. Used during indexing."""
     model = get_embedding_model()
-    vectors = model.encode(texts, show_progress_bar=False, convert_to_numpy=True)
-    return vectors.tolist()
+    vectors = model(texts)
+    return [list(v) for v in vectors]
 
 
 def embed_query(text: str) -> list[float]:
@@ -32,8 +38,8 @@ def embed_query(text: str) -> list[float]:
     This consistency is essential — mixing embedding models breaks retrieval.
     """
     model = get_embedding_model()
-    vector = model.encode([text], show_progress_bar=False, convert_to_numpy=True)[0]
-    return vector.tolist()
+    vectors = model([text])
+    return list(vectors[0])
 
 
 if __name__ == "__main__":

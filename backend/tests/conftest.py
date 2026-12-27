@@ -1,13 +1,13 @@
 """
 Shared pytest fixtures.
 
-The real embedding model (Sentence Transformers) needs an internet download
-on first use. To keep unit tests fast and runnable offline/in CI, we patch
-`embed_texts` / `embed_query` with a deterministic hash-based embedding that
-behaves consistently (same text -> same vector) without any network call.
-Integration tests that need real semantic retrieval quality should be run
-manually with `python -m app.evaluation.evaluate` once a real model is
-available.
+The real embedding model (ChromaDB's bundled ONNX all-MiniLM-L6-v2) needs an
+internet download on first use. To keep unit tests fast and runnable
+offline/in CI, we patch `embed_texts` / `embed_query` with a deterministic
+hash-based embedding that behaves consistently (same text -> same vector)
+without any network call. Integration tests that need real semantic
+retrieval quality should be run manually with
+`python -m app.evaluation.evaluate` once the real model is available.
 """
 import hashlib
 import os
@@ -27,14 +27,15 @@ def _fake_vector(text: str, dim: int = 32) -> list[float]:
 
 
 class _FakeModel:
-    """Stand-in for SentenceTransformer that needs no network access."""
+    """
+    Stand-in for ChromaDB's DefaultEmbeddingFunction that needs no network
+    access. Matches its callable interface: fn(list[str]) -> list[vector].
+    """
 
-    def encode(self, texts, show_progress_bar=False, convert_to_numpy=True):
-        import numpy as np
-
+    def __call__(self, texts):
         if isinstance(texts, str):
             texts = [texts]
-        return np.array([_fake_vector(t) for t in texts])
+        return [_fake_vector(t) for t in texts]
 
 
 @pytest.fixture(autouse=True)
