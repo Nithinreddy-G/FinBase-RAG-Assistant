@@ -1,57 +1,99 @@
+"""
+Step 1 of the RAG pipeline: load the six FinBase PDF documents and extract
+their text into structured records that carry traceable source metadata.
+"""
+from __future__ import annotations
+
 import os
-import fitz
-from typing import List, Dict
+from dataclasses import dataclass, field
+from typing import Any
 
-CATEGORY_MAP = {
-    "sample_1": "fixed_deposits_wealth",
-    "sample_2": "payments_upi",
-    "sample_3": "credit_cards",
-    "sample_4": "savings_banking",
-    "sample_5": "personal_loans",
-    "sample_6": "kyc_security",
-}
+import pymupdf as fitz  # PyMuPDF (new import path; "fitz" alias kept for readability below)
+
+from app.config import settings
 
 
-def get_category(document_name: str) -> str:
-    name = document_name.lower()
-    for prefix, category in CATEGORY_MAP.items():
-        if name.startswith(prefix):
-            return category
-    return "assignment_reference"
+@dataclass
+class PageRecord:
+    """One page of extracted text with traceable source metadata."""
+
+    text: str
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
-def load_pdf(file_path: str) -> List[Dict]:
-    document_name = os.path.basename(file_path)
-    pages = []
-    with fitz.open(file_path) as doc:
-        for page_number, page in enumerate(doc, start=1):
+def _category_for(filename: str) -> str:
+    return settings.category_map.get(filename, "uncategorized")
+
+
+def load_pdf(file_path: str) -> list[PageRecord]:
+    """
+    Open a single PDF with PyMuPDF and extract text page by page.
+
+    Each page becomes a PageRecord carrying the source filename, page
+    number (1-indexed) and product category, so every downstream chunk
+    can always be traced back to exactly where it came from.
+    """
+    filename = os.path.basename(file_path)
+    category = _category_for(filename)
+    records: list[PageRecord] = []
+
+    document = fitz.open(file_path)
+    try:
+        for page_number, page in enumerate(document, start=1):
             text = page.get_text("text")
-            # Append extracted tables (plain text extraction can mangle them)
-            try:
-                for table in page.find_tables():
-                    for row in table.extract():
-                        cells = [str(c) for c in row if c is not None]
-                        if any(cells):
-                            text += "\n" + " | ".join(cells)
-            except Exception:
-                pass
-            pages.append(
-                {
-                    "text": text,
-                    "page_number": page_number,
-                    "document_name": document_name,
-                    "file_path": file_path,
-                }
+            if not text or not text.strip():
+                continue
+            records.append(
+                PageRecord(
+                    text=text,
+                    metadata={
+                        "source": filename,
+                        "page": page_number,
+                        "category": category,
+                    },
+                )
             )
-    return pages
+    finally:
+        document.close()
+
+    return records
 
 
-def load_all_pdfs(data_path: str) -> List[Dict]:
-    all_pages = []
-    for filename in sorted(os.listdir(data_path)):
-        if not filename.lower().endswith(".pdf"):
-            continue
-        if " copy" in filename.lower():
-            continue
-        all_pages.extend(load_pdf(os.path.join(data_path, filename)))
-    return all_pages
+def load_all_pdfs(data_dir: str | None = None) -> list[PageRecord]:
+    """
+    Load every PDF found in the data directory (expected: sample_1.pdf .. sample_6.pdf).
+
+    Returns a flat list of PageRecord objects covering all six documents.
+    Missing files are skipped with a warning rather than raising, so a
+    partial knowledge base can still be indexed and tested during development.
+    """
+    data_dir = data_dir or settings.data_dir
+    all_records: list[PageRecord] = []
+
+    if not os.path.isdir(data_dir):
+        raise FileNotFoundError(f"Data directory not found: {data_dir}")
+
+    pdf_files = sorted(f for f in os.listdir(data_dir) if f.lower().endswith(".pdf"))
+    if not pdf_files:
+        raise FileNotFoundError(
+            f"No PDF files found in {data_dir}. Expected sample_1.pdf .. sample_6.pdf."
+        )
+
+    for filename in pdf_files:
+        path = os.path.join(data_dir, filename)
+        try:
+            records = load_pdf(path)
+            all_records.extend(records)
+            print(f"[document_loader] Loaded {filename}: {len(records)} pages")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[document_loader] WARNING: failed to load {filename}: {exc}")
+
+    return all_records
+
+
+if __name__ == "__main__":
+    recs = load_all_pdfs()
+    print(f"Total pages loaded: {len(recs)}")
+    if recs:
+        print("Sample record metadata:", recs[0].metadata)
+        print("Sample text (first 300 chars):", recs[0].text[:300])

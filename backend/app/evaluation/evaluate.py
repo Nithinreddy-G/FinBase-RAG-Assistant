@@ -1,153 +1,167 @@
-"""Offline/online evaluation of the FinBase RAG pipeline.
+"""
+RAG evaluation harness (Section 11 of the assignment guide).
+
+Runs the evaluation question set end-to-end through retrieval + generation
+and reports:
+  - Retrieval: Precision@K, Recall@K, MRR (does the correct source PDF show
+    up, and how highly ranked is it)
+  - Answer quality: whether expected keywords/figures appear in the answer,
+    and whether abstention happens exactly on the unanswerable questions
+  - Citation accuracy: whether the cited source document matches expectation
 
 Usage:
-    python evaluate.py                # evaluate against http://localhost:8000
-    python evaluate.py --api_base URL
+    python -m app.evaluation.evaluate
 """
-import argparse
+from __future__ import annotations
+
 import json
 import os
 import sys
-from typing import Dict, List
+from dataclasses import dataclass, field
 
-import httpx
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
-
-from app.services.embeddings import encode_single, get_model  # noqa: E402
-from app.services.vector_store import get_vector_store  # noqa: E402
-from app.config import get_settings  # noqa: E402
+from app.services.llm_service import ABSTENTION_MESSAGE, build_sources, generate_answer
+from app.services.retriever import retrieve
 
 QUESTIONS_PATH = os.path.join(os.path.dirname(__file__), "test_questions.json")
-ABSTENTION_PHRASE = "couldn't find information"
 
 
-def load_questions() -> List[Dict]:
-    with open(QUESTIONS_PATH, "r", encoding="utf-8") as f:
+@dataclass
+class EvalResult:
+    id: str
+    question: str
+    expected_source: str | None
+    retrieved_sources: list[str] = field(default_factory=list)
+    rank_of_expected: int | None = None
+    precision_at_k: float = 0.0
+    recall_at_k: float = 0.0
+    answer: str = ""
+    keywords_found: list[str] = field(default_factory=list)
+    keywords_missing: list[str] = field(default_factory=list)
+    correct_citation: bool = False
+    correctly_abstained: bool | None = None
+    status: str = "FAIL"
+
+
+def load_questions() -> list[dict]:
+    with open(QUESTIONS_PATH, encoding="utf-8") as f:
         return json.load(f)
 
 
-def retrieve_ranking(question: str, k: int) -> List[str]:
-    """Return document names ranked by retrieval relevance for the query."""
-    settings = get_settings()
-    store = get_vector_store(settings.chroma_db_path)
-    hits = store.query(encode_single(question), top_k=k)
-    return [h["document_name"] for h in hits]
+def evaluate_one(item: dict, call_llm: bool = True) -> EvalResult:
+    question = item["question"]
+    expected_source = item.get("expected_source")
+    is_unanswerable = item["type"] == "unanswerable"
 
+    chunks = retrieve(question)
+    retrieved_sources = [c.metadata.get("source") for c in chunks]
 
-def precision_at_k(retrieved: List[str], expected: str, k: int) -> float:
-    if not retrieved[:k]:
-        return 0.0
-    relevant = sum(1 for doc in retrieved[:k] if doc == expected)
-    return relevant / min(k, len(retrieved))
+    # --- Retrieval metrics ---
+    rank_of_expected = None
+    if expected_source:
+        for i, src in enumerate(retrieved_sources, start=1):
+            if src == expected_source:
+                rank_of_expected = i
+                break
 
+    relevant_retrieved = sum(1 for s in retrieved_sources if s == expected_source)
+    precision_at_k = (
+        relevant_retrieved / len(retrieved_sources) if retrieved_sources else 0.0
+    )
+    # Treat "1 relevant chunk exists" as the recall denominator for this
+    # lightweight per-question recall (did we find at least the one we need).
+    recall_at_k = 1.0 if rank_of_expected else (0.0 if expected_source else 1.0)
 
-def recall_at_k(retrieved: List[str], expected: str, k: int) -> float:
-    if expected is None:
-        return 1.0
-    return 1.0 if expected in retrieved[:k] else 0.0
+    result = EvalResult(
+        id=item["id"],
+        question=question,
+        expected_source=expected_source,
+        retrieved_sources=retrieved_sources,
+        rank_of_expected=rank_of_expected,
+        precision_at_k=round(precision_at_k, 2),
+        recall_at_k=recall_at_k,
+    )
 
-
-def reciprocal_rank(retrieved: List[str], expected: str) -> float:
-    if expected is None:
-        return 1.0
-    for rank, doc in enumerate(retrieved, start=1):
-        if doc == expected:
-            return 1.0 / rank
-    return 0.0
-
-
-def answer_correctness(answer: str, expected_phrases: List[str]) -> float:
-    if not expected_phrases:
-        return 1.0
-    lowered = answer.lower()
-    hits = sum(1 for phrase in expected_phrases if phrase.lower() in lowered)
-    return hits / len(expected_phrases)
-
-
-def groundedness_accuracy(answer: str, grounded_flag: bool, is_answerable: bool) -> bool:
-    abstaining = ABSTENTION_PHRASE in answer.lower() or not grounded_flag
-    return abstaining != is_answerable or (is_answerable and grounded_flag and ABSTENTION_PHRASE not in answer.lower())
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--api_base", default=os.environ.get("BACKEND_API_URL", "http://localhost:8000"))
-    args = parser.parse_args()
-    api_base = args.api_base.rstrip("/")
-
-    questions = load_questions()
-    k = 4
-    client = httpx.Client(timeout=120)
-
-    precisions, recalls, rrs, correctness, grounded_correct, unsupported_ok = [], [], [], [], [], []
-    per_question = []
-
-    for q in questions:
-        conversation_id = f"eval_{q['id']}"
-        expected = q.get("expected_source")
-        docs = retrieve_ranking(q["question"], k) if expected else []
-        p = precision_at_k(docs, expected, k) if expected else 0.0
-        r = recall_at_k(docs, expected, k)
-        rr = reciprocal_rank(docs, expected) if expected else 1.0
-
+    # --- Answer generation + checks ---
+    if call_llm:
         try:
-            resp = client.post(
-                f"{api_base}/api/chat",
-                json={"question": q["question"], "conversation_id": conversation_id},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            answer = data["answer"]
-            grounded = data["grounded"]
-        except Exception as exc:
-            answer, grounded = f"[API error: {exc}]", False
+            answer = generate_answer(question, chunks)
+        except Exception as exc:  # noqa: BLE001
+            answer = f"[ERROR generating answer: {exc}]"
+        result.answer = answer
 
-        if q["is_answerable"]:
-            correctness.append(answer_correctness(answer, q["expected_answer_contains"]))
-            grounded_correct.append(1.0 if grounded else 0.0)
+        abstained = answer.strip() == ABSTENTION_MESSAGE or "couldn't find information" in answer.lower()
+        if is_unanswerable:
+            result.correctly_abstained = abstained
         else:
-            is_abstaining = ABSTENTION_PHRASE in answer.lower()
-            unsupported_ok.append(1.0 if is_abstaining else 0.0)
-            correctness.append(1.0 if is_abstaining else 0.0)
+            result.correctly_abstained = not abstained
 
-        precisions.append(p)
-        recalls.append(r)
-        rrs.append(rr)
-        per_question.append(
-            {
-                "id": q["id"],
-                "type": q["type"],
-                "precision_at_k": round(p, 3),
-                "recall_at_k": r,
-                "mrr": round(rr, 3),
-                "answer_correctness": round(correctness[-1], 3),
-                "grounded": grounded,
-                "answer_preview": answer[:160],
-            }
+        must_mention = item.get("must_mention", [])
+        for kw in must_mention:
+            if kw.lower() in answer.lower():
+                result.keywords_found.append(kw)
+            else:
+                result.keywords_missing.append(kw)
+
+        sources = build_sources(chunks)
+        result.correct_citation = (
+            any(s["document"] == expected_source for s in sources)
+            if expected_source
+            else len(sources) == 0
         )
 
-    def mean(values: List[float]) -> float:
-        return round(sum(values) / len(values), 3) if values else 0.0
+        passed = (
+            (result.correctly_abstained is True)
+            and (is_unanswerable or not result.keywords_missing)
+            and (is_unanswerable or result.correct_citation)
+        )
+        result.status = "PASS" if passed else "FAIL"
+    else:
+        # Retrieval-only mode (no LLM call) — judge by retrieval alone.
+        result.status = "PASS" if (rank_of_expected or not expected_source) else "FAIL"
 
-    results = {
-        "num_questions": len(questions),
-        "precision_at_4": mean(precisions),
-        "recall_at_4": mean(recalls),
-        "mrr": mean(rrs),
-        "answer_correctness": mean(correctness),
-        "groundedness_accuracy": mean(grounded_correct),
-        "unsupported_handling_rate": mean(unsupported_ok),
-        "per_question": per_question,
-    }
+    return result
 
-    out_path = os.path.join(os.path.dirname(__file__), "evaluation_results.json")
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(results, f, indent=2)
 
-    print(json.dumps({k: v for k, v in results.items() if k != "per_question"}, indent=2))
-    print(f"\nFull results saved to {out_path}")
+def run_evaluation(call_llm: bool = True) -> list[EvalResult]:
+    questions = load_questions()
+    results = [evaluate_one(q, call_llm=call_llm) for q in questions]
+    return results
+
+
+def summarize(results: list[EvalResult]) -> None:
+    n = len(results)
+    passed = sum(1 for r in results if r.status == "PASS")
+    mrr_terms = [1.0 / r.rank_of_expected for r in results if r.rank_of_expected]
+    mrr = sum(mrr_terms) / n if n else 0.0
+    avg_precision = sum(r.precision_at_k for r in results) / n if n else 0.0
+    avg_recall = sum(r.recall_at_k for r in results) / n if n else 0.0
+
+    print("\n=== FinBase RAG Evaluation Summary ===")
+    print(f"Questions evaluated: {n}")
+    print(f"Passed: {passed}/{n} ({passed / n:.0%})")
+    print(f"Mean Reciprocal Rank (MRR): {mrr:.3f}")
+    print(f"Average Precision@K: {avg_precision:.3f}")
+    print(f"Average Recall@K: {avg_recall:.3f}")
+
+    print("\n| Test | Expected source | Rank found | Citation OK | Abstain OK | Status |")
+    print("|---|---|---|---|---|---|")
+    for r in results:
+        print(
+            f"| {r.id} | {r.expected_source or '-'} | {r.rank_of_expected or '-'} "
+            f"| {r.correct_citation} | {r.correctly_abstained} | {r.status} |"
+        )
+
+    failed = [r for r in results if r.status == "FAIL"]
+    if failed:
+        print("\n--- Failed cases (detail) ---")
+        for r in failed:
+            print(f"\n[{r.id}] {r.question}")
+            print(f"  Answer: {r.answer[:200]}")
+            if r.keywords_missing:
+                print(f"  Missing expected terms: {r.keywords_missing}")
 
 
 if __name__ == "__main__":
-    main()
+    call_llm = "--no-llm" not in sys.argv
+    results = run_evaluation(call_llm=call_llm)
+    summarize(results)

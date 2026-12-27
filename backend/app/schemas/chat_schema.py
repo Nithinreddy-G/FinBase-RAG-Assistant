@@ -1,48 +1,30 @@
+"""Pydantic request/response models for the chat API."""
+from __future__ import annotations
+
 from pydantic import BaseModel, Field
-from typing import List, Optional
 
 
 class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
-    conversation_id: str = ""
+    conversation_id: str = Field(default="default", max_length=128)
 
 
 class SourceReference(BaseModel):
     document: str
-    section: str
-    page: int
+    section: str | None = None
+    page: int | None = None
 
 
 class ChatResponse(BaseModel):
     answer: str
-    conversation_id: str
-    sources: List[SourceReference]
+    sources: list[SourceReference]
     grounded: bool
+    conversation_id: str
 
 
-class IngestResponse(BaseModel):
-    message: str
-    documents_processed: int
-    total_chunks: int
-    errors: List[str]
+class ResetRequest(BaseModel):
+    conversation_id: str = Field(default="default", max_length=128)
 
 
-class DocumentInfo(BaseModel):
-    document_name: str
-    category: str
-    total_chunks: int
-    indexed: bool
-
-
-class DocumentStatusResponse(BaseModel):
-    total_documents: int
-    total_chunks: int
-    documents: List[DocumentInfo]
-    vector_store_ready: bool
-
-
-class HealthResponse(BaseModel):
-    status: str
-    version: str
-    llm_configured: bool
-    vector_store_ready: bool
+class ErrorResponse(BaseModel):
+    detail: str

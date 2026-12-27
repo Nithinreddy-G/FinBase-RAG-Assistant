@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: finbase-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: gemini-1.5-flash
+      - key: EMBEDDING_MODEL
+        value: all-MiniLM-L6-v2
+      - key: VECTOR_DB_PATH
+        value: ./vector_store
+      - key: VECTOR_DB_COLLECTION
+        value: finbase_docs
+      - key: CHUNK_SIZE
+        value: "700"
+      - key: CHUNK_OVERLAP
+        value: "100"
+      - key: TOP_K
+        value: "4"
+      - key: RELEVANCE_DISTANCE_THRESHOLD
+        value: "1.1"
+      - key: FRONTEND_URL
+        sync: false
+      - key: DATA_DIR
+        value: ./data

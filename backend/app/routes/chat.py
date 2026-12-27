@@ -1,70 +1,77 @@
+"""
+Chat API route: ties together retrieval, grounded generation, citations
+and conversation memory behind POST /api/chat.
+"""
+from __future__ import annotations
+
 import logging
-import uuid
 
 from fastapi import APIRouter, HTTPException
 
-from ..schemas.chat_schema import ChatRequest, ChatResponse, SourceReference
-from ..services.conversation_memory import get_memory
-from ..services.retriever import retrieve, has_sufficient_context
-from ..services.llm_service import get_llm_service
-from ..services.vector_store import get_vector_store
-from ..config import get_settings
+from app.schemas.chat_schema import ChatRequest, ChatResponse, ResetRequest, SourceReference
+from app.services.llm_service import (
+    conversation_store,
+    build_sources,
+    generate_answer,
+    resolve_followup,
+)
+from app.services.retriever import retrieve
 
-router = APIRouter(prefix="/api/chat", tags=["chat"])
 logger = logging.getLogger("finbase.chat")
+router = APIRouter(prefix="/api", tags=["chat"])
 
 
-@router.post("", response_model=ChatResponse)
-def chat(request: ChatRequest):
-    settings = get_settings()
-    memory = get_memory()
-    conversation_id = request.conversation_id or ""
-    if not conversation_id:
-        conversation_id = str(uuid.uuid4())
+@router.post("/chat", response_model=ChatResponse)
+def chat(request: ChatRequest) -> ChatResponse:
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="Question must not be empty.")
 
-    standalone_question = memory.reformulate_query(conversation_id, request.question)
+    conversation_id = request.conversation_id or "default"
+    history = conversation_store.get_history(conversation_id)
 
-    store = get_vector_store(settings.chroma_db_path)
     try:
-        retrieved = retrieve(
-            standalone_question,
-            store,
-            top_k=settings.top_k,
-            relevance_threshold=settings.relevance_threshold,
-            min_relevance_threshold=settings.min_relevance_threshold,
-        )
-    except Exception as exc:
-        logger.exception("retrieval failed for question=%r", standalone_question)
-        raise HTTPException(status_code=503, detail="The knowledge base is temporarily unavailable.") from exc
+        standalone_question = resolve_followup(question, history)
+    except Exception:  # noqa: BLE001
+        # Follow-up resolution is a best-effort convenience; never let it
+        # block the request.
+        standalone_question = question
 
-    logger.info("question=%r rewritten=%r sources=%d", request.question, standalone_question, len(retrieved))
+    try:
+        chunks = retrieve(standalone_question)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Retrieval failed")
+        raise HTTPException(
+            status_code=503,
+            detail=f"The knowledge base is currently unavailable: {exc}",
+        ) from exc
 
-    llm = get_llm_service(settings.gemini_api_key, settings.llm_model)
-    result = llm.generate_answer(request.question, retrieved)
+    try:
+        answer = generate_answer(question, chunks, history=history)
+    except RuntimeError as exc:
+        # Missing/misconfigured LLM API key.
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("LLM generation failed")
+        raise HTTPException(
+            status_code=502,
+            detail=f"The assistant could not generate an answer right now: {exc}",
+        ) from exc
 
-    memory.add_message(conversation_id, "user", request.question)
-    memory.add_message(conversation_id, "assistant", result["answer"])
+    sources = build_sources(chunks) if chunks else []
+    grounded = len(sources) > 0
 
-    sources = [
-        SourceReference(
-            document=c["document_name"],
-            section=c.get("section_heading", "General"),
-            page=c.get("page_number", 0),
-        )
-        for c in retrieved
-    ]
+    conversation_store.append(conversation_id, question, answer)
 
     return ChatResponse(
-        answer=result["answer"],
+        answer=answer,
+        sources=[SourceReference(**s) for s in sources],
+        grounded=grounded,
         conversation_id=conversation_id,
-        sources=sources,
-        grounded=result["grounded"] and has_sufficient_context(retrieved),
     )
 
 
-@router.delete("/{conversation_id}")
-def reset_conversation(conversation_id: str):
-    deleted = get_memory().reset(conversation_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-    return {"message": "Conversation reset", "conversation_id": conversation_id}
+@router.post("/chat/reset")
+def reset_conversation(request: ResetRequest) -> dict:
+    conversation_store.reset(request.conversation_id or "default")
+    return {"status": "ok", "conversation_id": request.conversation_id}

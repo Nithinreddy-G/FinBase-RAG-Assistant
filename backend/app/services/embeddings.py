@@ -1,35 +1,41 @@
-from typing import List, Optional
+"""
+Step 4 of the RAG pipeline: generate embeddings for document chunks and
+customer queries using the same Sentence Transformers model, loaded once
+and reused (never reloaded per-request).
+"""
+from __future__ import annotations
+
+from functools import lru_cache
 
 from sentence_transformers import SentenceTransformer
 
-MODEL_NAME = "all-MiniLM-L6-v2"
-EMBEDDING_DIMENSION = 384
-_model: Optional[SentenceTransformer] = None
+from app.config import settings
 
 
-def get_model() -> SentenceTransformer:
-    global _model
-    if _model is None:
-        _model = SentenceTransformer(MODEL_NAME)
-    return _model
+@lru_cache(maxsize=1)
+def get_embedding_model() -> SentenceTransformer:
+    """Load the embedding model once per process and cache it."""
+    print(f"[embeddings] Loading embedding model: {settings.embedding_model}")
+    return SentenceTransformer(settings.embedding_model)
 
 
-def encode_texts(texts: List[str]) -> List[List[float]]:
-    if not texts:
-        return []
-    embeddings = get_model().encode(
-        texts,
-        show_progress_bar=False,
-        normalize_embeddings=True,
-        convert_to_numpy=True,
-    )
-    result = [embedding.tolist() for embedding in embeddings]
-    if any(len(embedding) != EMBEDDING_DIMENSION for embedding in result):
-        raise RuntimeError(
-            f"Embedding model returned an unexpected dimension; expected {EMBEDDING_DIMENSION}."
-        )
-    return result
+def embed_texts(texts: list[str]) -> list[list[float]]:
+    """Embed a batch of document chunks. Used during indexing."""
+    model = get_embedding_model()
+    vectors = model.encode(texts, show_progress_bar=False, convert_to_numpy=True)
+    return vectors.tolist()
 
 
-def encode_single(text: str) -> List[float]:
-    return encode_texts([text])[0]
+def embed_query(text: str) -> list[float]:
+    """
+    Embed a single customer query using the SAME model used for indexing.
+    This consistency is essential — mixing embedding models breaks retrieval.
+    """
+    model = get_embedding_model()
+    vector = model.encode([text], show_progress_bar=False, convert_to_numpy=True)[0]
+    return vector.tolist()
+
+
+if __name__ == "__main__":
+    vec = embed_query("What are the personal loan foreclosure charges?")
+    print("Embedding dimension:", len(vec))

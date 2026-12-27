@@ -1,0 +1,73 @@
+"""
+Shared pytest fixtures.
+
+The real embedding model (Sentence Transformers) needs an internet download
+on first use. To keep unit tests fast and runnable offline/in CI, we patch
+`embed_texts` / `embed_query` with a deterministic hash-based embedding that
+behaves consistently (same text -> same vector) without any network call.
+Integration tests that need real semantic retrieval quality should be run
+manually with `python -m app.evaluation.evaluate` once a real model is
+available.
+"""
+import hashlib
+import os
+import shutil
+import tempfile
+import uuid
+
+import pytest
+
+
+def _fake_vector(text: str, dim: int = 32) -> list[float]:
+    """Deterministic pseudo-embedding: same input text -> same vector."""
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    # Repeat/trim the digest bytes to the desired dimension and scale to [-1, 1]
+    raw = (digest * ((dim // len(digest)) + 1))[:dim]
+    return [(b - 128) / 128.0 for b in raw]
+
+
+class _FakeModel:
+    """Stand-in for SentenceTransformer that needs no network access."""
+
+    def encode(self, texts, show_progress_bar=False, convert_to_numpy=True):
+        import numpy as np
+
+        if isinstance(texts, str):
+            texts = [texts]
+        return np.array([_fake_vector(t) for t in texts])
+
+
+@pytest.fixture(autouse=True)
+def patch_embeddings(monkeypatch):
+    """
+    Patch at the single choke point (get_embedding_model) so every module
+    that already imported embed_texts/embed_query — app.services.embeddings,
+    vector_store, retriever — transparently uses the fake model, with no
+    network call and no per-module re-patching needed.
+    """
+    from app.services import embeddings
+
+    embeddings.get_embedding_model.cache_clear()
+    monkeypatch.setattr(embeddings, "get_embedding_model", lambda: _FakeModel())
+    yield
+
+
+@pytest.fixture
+def isolated_vector_db(monkeypatch):
+    """
+    Point the vector store at a brand-new throwaway directory AND a unique
+    collection name for this test only, so chromadb's in-process client
+    registry (which can outlive a deleted directory) never leaks state
+    between tests.
+    """
+    from app.config import settings
+    from app.services import vector_store
+
+    tmp_dir = tempfile.mkdtemp(prefix="finbase_test_vdb_")
+    unique_collection = f"test_collection_{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(settings, "vector_db_path", tmp_dir)
+    monkeypatch.setattr(settings, "vector_db_collection", unique_collection)
+    vector_store.get_chroma_client.cache_clear()
+    yield
+    vector_store.get_chroma_client.cache_clear()
+    shutil.rmtree(tmp_dir, ignore_errors=True)

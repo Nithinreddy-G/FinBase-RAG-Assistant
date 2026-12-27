@@ -1,71 +1,78 @@
+"""
+FinBase Customer Support Assistant — FastAPI entrypoint.
+
+Builds/validates the vector index on startup (skipping re-indexing when the
+six source PDFs are unchanged), then serves the chat API.
+"""
+from __future__ import annotations
+
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from .config import get_settings
-from .routes import chat, documents
-from .schemas.chat_schema import HealthResponse
+from app.config import settings
+from app.routes import chat
+from app.services.vector_store import build_index
 
 logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("finbase")
-APP_VERSION = "1.1.0"
+logger = logging.getLogger("finbase.main")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    settings = get_settings()
-    if settings.gemini_api_key:
-        logger.info("Gemini API key configured (model: %s)", settings.llm_model)
-    else:
-        logger.warning("GEMINI_API_KEY not set - the assistant will abstain on all questions")
     try:
-        from .services.vector_store import get_vector_store
-
-        store = get_vector_store(settings.chroma_db_path)
-        if store.collection.count() == 0 or store.needs_reindex:
-            from .routes.documents import run_ingestion
-
-            result = run_ingestion()
-            logger.info("startup ingestion: %s", result.message)
-        else:
-            logger.info("vector store ready with %d chunks", store.collection.count())
-    except Exception as exc:
-        logger.exception("startup ingestion failed: %s", exc)
+        build_index()
+    except Exception as exc:  # noqa: BLE001
+        # Don't crash the whole app if indexing fails at boot (e.g. missing
+        # PDFs on a fresh deploy) — surface it clearly instead, and let
+        # /health report it.
+        logger.error("Failed to build/verify vector index on startup: %s", exc)
     yield
 
 
-app = FastAPI(title="FinBase Customer Support API", version=APP_VERSION, lifespan=lifespan)
+app = FastAPI(
+    title="FinBase Customer Support Assistant",
+    description="AI-powered FinTech customer support assistant using RAG.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+allowed_origins = [o.strip() for o in settings.frontend_url.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=get_settings().allowed_origins(),
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
-app.include_router(documents.router)
+
 app.include_router(chat.router)
 
 
-@app.get("/")
-def root():
-    return {"name": "FinBase Customer Support API", "version": APP_VERSION, "docs": "/docs", "health": "/health"}
-
-
-@app.get("/health", response_model=HealthResponse)
-def health() -> HealthResponse:
-    settings = get_settings()
-    vector_store_ready = False
-    try:
-        from .services.vector_store import get_vector_store
-
-        vector_store_ready = get_vector_store(settings.chroma_db_path).collection.count() > 0
-    except Exception:
-        logger.exception("health check could not inspect vector store")
-    return HealthResponse(
-        status="ok",
-        version=APP_VERSION,
-        llm_configured=bool(settings.gemini_api_key),
-        vector_store_ready=vector_store_ready,
+@app.exception_handler(Exception)
+def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled error on %s", request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An unexpected error occurred. Please try again."},
     )
+
+
+@app.get("/")
+def home() -> dict:
+    return {"message": "FinBase API is running"}
+
+
+@app.get("/health")
+def health() -> dict:
+    from app.services.vector_store import get_collection
+
+    try:
+        count = get_collection().count()
+        return {"status": "ok", "indexed_chunks": count}
+    except Exception as exc:  # noqa: BLE001
+        return {"status": "error", "detail": str(exc)}

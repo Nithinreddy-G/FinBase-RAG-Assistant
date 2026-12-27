@@ -1,45 +1,54 @@
-from functools import lru_cache
+"""
+Centralized configuration for the FinBase Customer Support Assistant backend.
+Loads settings from environment variables (.env file) with sane defaults.
+"""
+import os
 from pathlib import Path
-from typing import List
+from dotenv import load_dotenv
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
+load_dotenv()
 
-BASE_DIR = Path(__file__).resolve().parents[1]
+BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=str(BASE_DIR / ".env"),
-        env_file_encoding="utf-8",
-        extra="ignore",
+class Settings:
+    # LLM
+    llm_provider: str = os.getenv("LLM_PROVIDER", "gemini")
+    llm_api_key: str = os.getenv("LLM_API_KEY", "")
+    llm_model: str = os.getenv("LLM_MODEL", "gemini-1.5-flash")
+
+    # Embeddings
+    embedding_model: str = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+
+    # Vector store
+    vector_db_path: str = os.getenv("VECTOR_DB_PATH", str(BASE_DIR / "vector_store"))
+    vector_db_collection: str = os.getenv("VECTOR_DB_COLLECTION", "finbase_docs")
+
+    # Chunking / retrieval tuning
+    chunk_size: int = int(os.getenv("CHUNK_SIZE", "700"))
+    chunk_overlap: int = int(os.getenv("CHUNK_OVERLAP", "100"))
+    top_k: int = int(os.getenv("TOP_K", "4"))
+    # ChromaDB's default distance metric returns smaller = more similar.
+    # Chunks with distance above this threshold are treated as not relevant enough.
+    relevance_distance_threshold: float = float(
+        os.getenv("RELEVANCE_DISTANCE_THRESHOLD", "1.1")
     )
 
-    gemini_api_key: str = ""
-    llm_model: str = "gemini-1.5-flash"
-    chroma_db_path: str = str(BASE_DIR / "chroma_db")
-    data_path: str = str(BASE_DIR / "data")
-    frontend_origin: str = "http://localhost:5173"
-    frontend_origins: str = ""
-    chunk_size: int = 700
-    chunk_overlap: int = 100
-    top_k: int = 4
-    relevance_threshold: float = 0.45
-    min_relevance_threshold: float = 0.32
+    # CORS
+    frontend_url: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
 
-    def model_post_init(self, __context: object) -> None:
-        self.chroma_db_path = self._resolve_path(self.chroma_db_path)
-        self.data_path = self._resolve_path(self.data_path)
+    # Data
+    data_dir: str = os.getenv("DATA_DIR", str(BASE_DIR / "data"))
 
-    @staticmethod
-    def _resolve_path(value: str) -> str:
-        path = Path(value).expanduser()
-        return str(path if path.is_absolute() else BASE_DIR / path)
-
-    def allowed_origins(self) -> List[str]:
-        values = self.frontend_origins or self.frontend_origin
-        return [origin.strip().rstrip("/") for origin in values.split(",") if origin.strip()]
+    # Category metadata for the six FinBase datasets
+    category_map = {
+        "sample_1.pdf": "fixed_deposits_wealth",
+        "sample_2.pdf": "payments_upi",
+        "sample_3.pdf": "credit_cards",
+        "sample_4.pdf": "savings_banking",
+        "sample_5.pdf": "personal_loans",
+        "sample_6.pdf": "kyc_security",
+    }
 
 
-@lru_cache
-def get_settings() -> Settings:
-    return Settings()
+settings = Settings()

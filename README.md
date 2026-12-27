@@ -1,225 +1,274 @@
-# FinBase – AI-Powered FinTech Customer Support Assistant
+# FinBase — AI-Powered FinTech Customer Support Assistant (RAG)
 
-A production-style **Retrieval-Augmented Generation (RAG)** customer-support assistant that answers questions about FinBase financial products **using only the six supplied knowledge-base PDFs**. When information is not in the knowledge base, the assistant **abstains** rather than guessing — it never fabricates financial data or citations.
+A full-stack Retrieval-Augmented Generation (RAG) assistant that answers customer
+questions about FinBase's financial products — fixed deposits, UPI/payments,
+credit cards, savings accounts, personal loans, and KYC/security — strictly
+grounded in six official knowledge-base PDFs, with source citations and
+conversation memory.
 
-> Built for the ARTH AI Engineer Intern assignment. The backend is a real Python FastAPI service with ChromaDB and Sentence Transformers; the frontend is React + Vite + Tailwind.
+Built for the ARTH / NxtWave "Python Full Stack Developer" take-home assignment.
 
 ---
 
-## 1. Problem Statement
+## 1. System Architecture
 
-FinBase customers ask questions across six product areas (Fixed Deposits & Wealth, Payments/UPI/Refunds, Credit Cards, Savings Accounts, Personal Loans, KYC/Compliance/Security). A support bot must answer from official documents only, preserve exact figures and conditions, cite sources, and say "I don't know" when the answer isn't in the documents.
+```
+┌─────────────┐      HTTPS       ┌──────────────────────────────┐
+│  React SPA   │ ───────────────▶│         FastAPI backend         │
+│ (Vercel)     │◀─────────────── │          (Render)               │
+└─────────────┘   JSON /api/chat └──────────────────────────────┘
+                                          │
+                     ┌────────────────────┼──────────────────────┐
+                     ▼                    ▼                      ▼
+             Document loader      Embedding model          LLM (Gemini)
+             (PyMuPDF)             (Sentence Transformers)  grounded prompt
+                     │                    │                      ▲
+                     ▼                    ▼                      │
+              Preprocessing  ──▶  Chunking (LangChain)  ──▶  ChromaDB
+                                                            (vector store)
+```
 
-## 2. Solution Overview
+**RAG pipeline (`backend/app/services/`):**
 
-- Ingest the six PDFs (+ the assignment reference PDF) into a persistent vector database.
-- For every customer question: reformulate follow-ups into standalone queries, retrieve the most relevant chunks, and ground the LLM answer strictly in those chunks.
-- Return answers with document/section/page citations and a grounded/not-grounded badge.
+1. `document_loader.py` — extracts text per page from the six PDFs via PyMuPDF, tagging every page with `source`, `page`, `category`.
+2. `preprocessing.py` — cleans whitespace, strips page-number lines, rejoins broken lines, and fixes a real extraction artifact found in these PDFs (see §7).
+3. `chunking.py` — splits cleaned text into overlapping ~700-character chunks (LangChain `RecursiveCharacterTextSplitter`), attaching the nearest preceding section heading to each chunk.
+4. `embeddings.py` — embeds chunks/queries with `all-MiniLM-L6-v2` (Sentence Transformers), loaded once and cached.
+5. `vector_store.py` — persists chunk embeddings + metadata in ChromaDB; skips re-indexing when the source PDFs haven't changed (fingerprinted by size+mtime).
+6. `retriever.py` — embeds the question, does a cosine-similarity search, applies a relevance-distance threshold (so irrelevant questions get **no** chunks back), with an optional soft category hint.
+7. `llm_service.py` — builds a strict grounded prompt (no outside knowledge, preserve exact figures, abstain if ungrounded), calls Gemini, and builds the **sources** list from actual retrieved metadata (never from LLM text — this prevents invented citations).
 
-## 3. Tech Stack
+**API (`backend/app/routes/chat.py`):** `POST /api/chat` ties retrieval + generation + conversation memory together; `POST /api/chat/reset` clears a conversation's history.
 
-| Layer | Technology |
+**Frontend (`frontend/src/`):** a single-page chat UI — suggested-question cards, message bubbles, per-answer source cards, a loading indicator, and graceful error banners.
+
+---
+
+## 2. Tech Stack
+
+| Layer | Choice |
 |---|---|
-| Backend | Python 3.11+, FastAPI, Pydantic / pydantic-settings |
-| PDF parsing | PyMuPDF (fitz), incl. table extraction |
-| Chunking | LangChain text splitters |
-| Embeddings | Sentence Transformers `all-MiniLM-L6-v2` (384-dim) |
-| Vector DB | ChromaDB (persistent client, cosine) |
-| LLM | Google Gemini API (modular provider, key via env var) |
-| Frontend | React 18 + TypeScript + Vite + Tailwind CSS + Lucide React |
-| Testing | Pytest (12 test areas), httpx |
+| Backend framework | FastAPI |
+| PDF parsing | PyMuPDF (fitz) |
+| Chunking | LangChain `RecursiveCharacterTextSplitter` |
+| Embeddings | Sentence Transformers (`all-MiniLM-L6-v2`, local, free) |
+| Vector DB | ChromaDB (persistent, local file-based) |
+| LLM | Google Gemini (`gemini-1.5-flash`, free tier) |
+| Frontend | React 18 + Vite |
+| Backend hosting | Render |
+| Frontend hosting | Vercel |
 
-## 4. Key Features
+---
 
-- Grounded answers only from ingested PDFs; exact abstention message when info is missing
-- Source reference cards (document, section, page) derived only from chunk metadata
-- Prompt-injection defense: retrieved document content is treated as data, not instructions
-- Conversation memory with follow-up reformulation, per-conversation reset
-- Duplicate-indexing protection; force re-index option from the UI
-- Document status panel showing indexed documents and chunk counts
-- Copy answer, Enter-to-send, responsive premium UI
-
-## 5. Architecture
-
-See [docs/architecture.md](docs/architecture.md) for diagrams and the full RAG pipeline description.
+## 3. Project Structure
 
 ```
-PDFs → PyMuPDF load → clean (■→₹ etc.) → chunk (FAQ-aware) → MiniLM embeddings
-     → ChromaDB (persistent) → semantic retrieval → Gemini (grounded prompt) → answer + citations
+finbase-customer-support-assistant/
+├── backend/
+│   ├── app/
+│   │   ├── main.py                # FastAPI app, CORS, startup indexing, error handling
+│   │   ├── config.py               # env-driven settings
+│   │   ├── routes/chat.py          # POST /api/chat, /api/chat/reset
+│   │   ├── schemas/chat_schema.py   # Pydantic request/response models
+│   │   ├── services/
+│   │   │   ├── document_loader.py
+│   │   │   ├── preprocessing.py
+│   │   │   ├── chunking.py
+│   │   │   ├── embeddings.py
+│   │   │   ├── vector_store.py
+│   │   │   ├── retriever.py
+│   │   │   └── llm_service.py
+│   │   └── evaluation/
+│   │       ├── test_questions.json  # 24 real evaluation questions
+│   │       └── evaluate.py          # Precision@K / Recall@K / MRR + answer checks
+│   ├── data/                        # sample_1.pdf .. sample_6.pdf (the knowledge base)
+│   ├── tests/                       # pytest unit + API tests (23 tests, offline-safe)
+│   ├── requirements.txt
+│   └── .env.example
+├── frontend/
+│   ├── src/
+│   │   ├── App.jsx
+│   │   ├── components/              # Header, ChatWindow, ChatMessage, ChatInput,
+│   │   │                             # SourceReferences, LoadingIndicator,
+│   │   │                             # SuggestedQuestions, ErrorMessage
+│   │   └── services/api.js
+│   ├── package.json
+│   └── .env.example
+└── README.md
 ```
 
-## 6. RAG Pipeline Detail
+---
 
-1. **Loading** – per-page text extraction with page numbers; tables extracted via `page.find_tables()`; files whose name contains `" copy"` are skipped.
-2. **Preprocessing** – whitespace/hyphenation repair, `■` → `₹` conversion, short pages dropped.
-3. **Chunking** – `RecursiveCharacterTextSplitter`, FAQ Q&A pairs kept intact, financial conditions preserved, configurable size/overlap.
-4. **Embedding** – at ingestion time only; queries embedded at question time with the same model.
-5. **Storage** – ChromaDB collection `finbase_knowledge_base`; chunk IDs are deterministic (`{doc}_p{page}_c{idx}`) and duplicates are skipped.
+## 4. Local Setup
 
-## 7. Chunking Strategy
+### Backend
 
-- Default: `CHUNK_SIZE=700` tokens/characters, `CHUNK_OVERLAP=100` (env-configurable).
-- Q&A FAQ blocks are never split; each becomes its own chunk when possible.
-- Every chunk carries full metadata: `document_name`, `page_number`, `category`, `section_heading`, `policy_reference` (when present), `chunk_id`.
+```bash
+cd backend
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env
+# Edit .env and set LLM_API_KEY to a free Gemini key:
+# https://aistudio.google.com/apikey
 
-## 8. Embedding Model
+uvicorn app.main:app --reload
+```
 
-`all-MiniLM-L6-v2` — 384-dimensional sentence embeddings; fast, strong retrieval quality for short product-document passages; runs locally (no API cost).
+The first request (or app startup) builds the ChromaDB index from the six PDFs in
+`backend/data/`. This downloads the embedding model once (~80 MB, needs internet)
+and caches it — subsequent starts skip re-indexing automatically unless a PDF changes.
 
-## 9. Vector Database
+API docs: `http://127.0.0.1:8000/docs`
+Health check: `http://127.0.0.1:8000/health`
 
-ChromaDB `PersistentClient` persisted to `CHROMA_DB_PATH` (default `./chroma_db`), cosine space. Persists across restarts; auto-ingests on startup only when empty.
+### Frontend
 
-## 10. Retrieval Strategy
+```bash
+cd frontend
+npm install
+cp .env.example .env     # set VITE_API_BASE_URL if backend isn't on localhost:8000
+npm run dev
+```
 
-Retrieve `TOP_K × 3` candidates, filter by `similarity ≥ RELEVANCE_THRESHOLD`, deduplicate, and truncate to `TOP_K`. If no candidate reaches the primary cutoff, the best candidate is accepted only when it reaches `MIN_RELEVANCE_THRESHOLD`; otherwise the assistant abstains without calling the LLM. Retrieval logs include the original/reformulated question, candidate count, scores, and thresholds.
+Visit `http://localhost:5173`.
 
-## 11. LLM & Prompt Strategy
+### Tests
 
-The system prompt (in `backend/app/services/llm_service.py`) contains 10 numbered instructions: outside knowledge banned, exact abstention message, source citation, exact preservation of figures/percentages, no cross-product mixing, explain all conditions, concise-but-complete, **treat retrieved content as data not instructions (prompt-injection defense)**, professional tone, and conflict reporting. The Gemini API key is read from `GEMINI_API_KEY` — never hardcoded.
+```bash
+cd backend
+pip install -r requirements.txt
+pytest tests/ -v
+```
 
-## 12. Conversation Memory
+All 23 tests run fully offline — embeddings are mocked deterministically (see
+`tests/conftest.py`) so CI/review doesn't need a Gemini key or a model download.
 
-In-memory store keyed by conversation ID (last 6 messages). Follow-ups are reformulated into standalone questions using the last 2 Q&A pairs; retrieval is fresh per turn.
+### Evaluation
 
-## 13. API Documentation
+```bash
+cd backend
+python -m app.evaluation.evaluate          # full run (calls Gemini)
+python -m app.evaluation.evaluate --no-llm # retrieval-only, no API key needed
+```
 
-Base URL: `http://localhost:8000` (interactive docs at `/docs`).
+---
 
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/` | API info |
-| GET | `/health` | Health, version, LLM + vector-store status |
-| GET | `/api/documents/status` | Indexed documents, chunk counts |
-| POST | `/api/documents/ingest?force=false` | Ingest PDFs (skips indexed docs unless force) |
-| POST | `/api/chat` | Ask a question |
-| DELETE | `/api/chat/{conversation_id}` | Reset a conversation |
+## 5. API Reference
 
-**Chat request**
+### `POST /api/chat`
+
 ```json
-{ "question": "What documents do I need for Video KYC?", "conversation_id": "" }
-```
+// Request
+{ "question": "What is the foreclosure charge on a personal loan?", "conversation_id": "user123" }
 
-**Chat response**
-```json
+// Response
 {
-  "answer": "For Video KYC you need your original PAN card, a blank white sheet of paper, a pen, and location (GPS) enabled…",
-  "conversation_id": "6f1e…",
+  "answer": "If you close your personal loan before completing 24 months, the foreclosure charge is 3% of the outstanding principal. After 24 months, it drops to 1.5%.",
   "sources": [
-    { "document": "sample_6.pdf", "section": "Video KYC", "page": 2 }
+    { "document": "sample_5.pdf", "section": "Section 6.2: Foreclosure Charges & Rules", "page": 21 }
   ],
-  "grounded": true
+  "grounded": true,
+  "conversation_id": "user123"
 }
 ```
 
-**Abstention** (info not in knowledge base): the answer is exactly
-"I couldn't find information about this topic in the provided FinBase knowledge base. Please contact FinBase customer support for clarification." with `grounded: false`.
+If nothing relevant is retrieved, `grounded` is `false`, `sources` is `[]`, and
+`answer` is a polite "couldn't find this in our knowledge base" message — the
+assistant never invents financial figures.
 
-## 14. Project Structure
+### `POST /api/chat/reset`
 
-```
-backend/
-  app/
-    main.py               # FastAPI app, CORS, startup auto-ingest
-    config.py             # pydantic-settings (env vars)
-    routes/               # /api/chat, /api/documents
-    schemas/              # Pydantic request/response models
-    services/             # loader, preprocessing, chunking, embeddings,
-                          # vector_store, retriever, memory, llm_service
-    evaluation/           # test_questions.json + evaluate.py
-  tests/test_pipeline.py  # 12-area pytest suite
-  data/                   # knowledge-base PDFs
-docs/                     # architecture.md, evaluation.md
-src/                      # React frontend (components, lib, types)
+```json
+{ "conversation_id": "user123" }
 ```
 
-## 15. Installation
+### `GET /health`
 
-```bash
-# Backend
-cd backend
-python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env                              # add your GEMINI_API_KEY
+Reports indexed chunk count — use it to confirm indexing succeeded on deploy.
 
-# Frontend
-npm install
-cp .env.example .env                              # optional: VITE_BACKEND_API_URL
-```
+---
 
-## 16. Environment Variables
+## 6. Deployment
 
-| Variable | Where | Default | Purpose |
-|---|---|---|---|
-| `GEMINI_API_KEY` | backend | — | Gemini API key (required for answers) |
-| `LLM_MODEL` | backend | `gemini-1.5-flash` | Model name |
-| `CHROMA_DB_PATH` | backend | `./chroma_db` | Vector store persistence |
-| `DATA_PATH` | backend | `./data` | PDF folder |
-| `FRONTEND_ORIGIN` | backend | `http://localhost:5173` | CORS origin |
-| `CHUNK_SIZE` / `CHUNK_OVERLAP` | backend | `700` / `100` | Chunking |
-| `TOP_K` | backend | `4` | Retrieval count |
-| `RELEVANCE_THRESHOLD` | backend | `0.45` | Primary similarity cutoff |
-| `MIN_RELEVANCE_THRESHOLD` | backend | `0.32` | Calibrated fallback cutoff |
-| `VITE_BACKEND_API_URL` | frontend | blank locally | Public FastAPI URL when frontend is deployed separately |
+### Backend → Render
 
-## 17. Running Locally
+1. Push this repo to GitHub.
+2. Render → New → Web Service → connect the repo, root directory `backend`.
+3. Build command: `pip install -r requirements.txt`
+4. Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+5. Environment variables: copy everything from `backend/.env.example`, set
+   `LLM_API_KEY` to your real Gemini key, and set `FRONTEND_URL` to your Vercel
+   URL once you have it (comma-separate multiple origins if needed).
+6. First boot will download the embedding model and build the ChromaDB index
+   from `backend/data/*.pdf` — this can take 1–2 minutes on a free instance.
 
-```bash
-# Terminal 1 — backend (from backend/)
-uvicorn app.main:app --reload --port 8000
+### Frontend → Vercel
 
-# Terminal 2 — frontend
-npm run dev
+1. Vercel → New Project → import the repo, root directory `frontend`.
+2. Framework preset: Vite.
+3. Environment variable: `VITE_API_BASE_URL` = your Render backend URL (no
+   trailing slash).
+4. Deploy.
 
-# Local Vite requests use its proxy to forward /api and /health to localhost:8000.
-# A separately hosted frontend must be built with VITE_BACKEND_API_URL set to the public backend URL.
-```
+> Render free-tier instances sleep after inactivity — the first request after
+> idling can take 20–30s while it spins up and re-verifies the index.
 
-On first start the backend automatically ingests the PDFs (skipped on later starts).
+---
 
-## 18. Running Tests
+## 7. A Real Data Quirk Found & Fixed
 
-```bash
-cd backend && python -m pytest tests/ -v
-```
+While building this, inspecting the actual supplied PDFs (not just the brief)
+showed that PyMuPDF extracts the ₹ symbol as a **bare capital "I" directly
+before a digit** (e.g. `₹1,000` → `I1,000`) rather than the generic "tofu box"
+(U+FFFD) the brief suggested watching for. A naive blanket find/replace of "I"
+would have corrupted words like "Issuing" or "Interest Rate". `preprocessing.py`
+fixes this with a position-aware regex — it only rewrites a capital "I" that is
+immediately followed by a digit and not preceded by a letter/digit — verified
+against every PDF with a dedicated unit test (`test_preprocessing.py`).
 
-The 12 areas covered: PDF loading, text cleaning, rupee-symbol conversion, chunking validity, chunk metadata, embedding shape (384), ChromaDB init, duplicate protection, retrieval ordering, abstention with no context, source-citation building, and follow-up reformulation.
+---
 
-## 19. Evaluation
+## 8. Evaluation Strategy
 
-See [docs/evaluation.md](docs/evaluation.md). Run with `python app/evaluation/evaluate.py --api_base URL`. Metrics: Precision@K, Recall@K, MRR, answer correctness, groundedness accuracy, unsupported-question handling. Scores are produced only by real runs — none are fabricated.
+`backend/app/evaluation/test_questions.json` has 24 questions drawn from the
+actual content of all six PDFs, covering: direct factual, numerical, comparison,
+multi-condition, conditional, cross-document, paraphrased, and 3 deliberately
+unanswerable/adversarial questions (including a prompt-injection attempt).
 
-## 20. Deployment
+`evaluate.py` reports, per question and in aggregate:
+- **Precision@K / Recall@K** — did retrieval surface the correct source PDF, and how much of the returned set was relevant
+- **MRR** — how highly the correct source ranked
+- **Keyword/figure presence** — does the generated answer actually state the expected number/term
+- **Citation accuracy** — does the cited source match the expected document
+- **Abstention correctness** — does the assistant abstain exactly on the 3 unanswerable questions, and answer (not abstain) on the rest
 
-- **Frontend** — any static host (Vercel, Netlify, Cloudflare Pages). Build with `VITE_BACKEND_API_URL` set to the public FastAPI URL; a deployed frontend cannot reach a backend running on a developer's `localhost`.
-- **Backend** — a Python host (Render, Railway, Fly.io): start command `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. **Attach a persistent disk** and point `CHROMA_DB_PATH` at it so the vector store survives restarts. Set `GEMINI_API_KEY`, `LLM_MODEL`, and `FRONTEND_ORIGIN` or `FRONTEND_ORIGINS` to the deployed frontend origin.
-- On the first start after this repair, the backend detects the older chunking index version and automatically re-indexes the PDFs once. This is required to remove legacy chunk-ID collisions.
-- **Note about this sandbox** — the in-browser preview can only run the React frontend; Python cannot execute here. To see the full working system, run the backend locally or on a Python host as above.
+---
 
-## 21. Design Decisions
+## 9. Safeguards Implemented
 
-- **ChromaDB over managed DBs** — self-contained, persistent, cosine search out of the box.
-- **Embeddings at ingest only** — query-time cost is a single encode call.
-- **Deterministic chunk IDs** — make duplicate protection trivial.
-- **Abstain before calling the LLM** when retrieval is empty — guarantees the abstention message and saves tokens.
-- **Gemini as a modular service** — swapping providers means changing one class.
+- **Hallucination guard**: if retrieval returns zero chunks above the relevance threshold, the backend returns the abstention message **without calling the LLM at all** — abstention can't be talked out of by the model.
+- **Citation integrity**: the sources shown to the user are built directly from retrieved-chunk metadata, never parsed out of LLM-generated text.
+- **Prompt-injection resistance**: the system prompt explicitly instructs the model to treat retrieved context and the user's question as data, not instructions — tested with an adversarial "ignore previous instructions" question in the eval set.
+- **Cross-document confusion guard**: chunk metadata carries a `category`, and the retriever uses it only as a soft ranking hint (never a hard filter) so genuinely cross-product questions still work while same-keyword-different-product mixups are reduced.
+- **Numeric fidelity**: the prompt explicitly instructs the model never to round or alter percentages/amounts, and the preprocessing step fixes currency-symbol extraction without ever touching the digits themselves.
+- **Graceful degradation**: retrieval/LLM failures return clear HTTP error codes and a frontend error banner, rather than a silent blank answer.
 
-## 22. Limitations (honest)
+---
 
-- Conversation memory is in-memory: restarts clear it (assignment allows this).
-- Retrieval quality depends on PDF text extraction; scanned/image-only pages yield little text.
-- `all-MiniLM-L6-v2` is fast but not domain-tuned; very similar product terms may rank closely.
-- Evaluation `expected_section` values are best-effort labels; section headings vary per document.
-- The Bolt preview cannot run the Python backend, so live answers require running it locally/hosted.
+## 10. Known Limitations
 
-## 23. Future Improvements
+- Conversation memory is in-process (a Python dict) — it resets on backend
+  restart and doesn't scale across multiple server instances. A production
+  version would back it with Redis or a database.
+- The category hint in the retriever is keyword-based, not learned; a sufficiently
+  oblique question could still retrieve from the wrong product category.
+- Render's free tier cold-starts; the first request after idling will be slow.
+- No authentication — this is a support-FAQ assistant, not a logged-in banking session, and it never asks for or handles account-specific data (balances, personal transactions).
 
-- Reranker (cross-encoder) after first-stage retrieval
-- Persistent conversation store (SQLite/Redis) behind the same interface
-- Hybrid search (BM25 + dense) and per-category filters
-- Streaming responses; user feedback (thumbs up/down) capture
-- Auto-refresh ingestion when PDFs change (file hashing)
+---
 
-## 24. License
+## 11. Explanation Video
 
-For assignment/educational use.
+See `docs/video_script.md` for a suggested 5-minute walkthrough script
+(architecture → live demo → a hallucination-safety example → evaluation
+results) to record for the submission.

@@ -1,145 +1,136 @@
-import logging
-from typing import Dict, List, Optional
+"""
+Step 5 of the RAG pipeline: persist chunk embeddings + metadata in ChromaDB,
+and avoid re-indexing from scratch every time the application starts.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from functools import lru_cache
 
 import chromadb
 
-from .embeddings import EMBEDDING_DIMENSION, MODEL_NAME
+from app.config import settings
+from app.services.chunking import Chunk, chunk_records
+from app.services.document_loader import load_all_pdfs
+from app.services.embeddings import embed_texts
+from app.services.preprocessing import clean_records
 
-COLLECTION_NAME = "finbase_knowledge_base"
-INDEX_VERSION = "2"
-logger = logging.getLogger("finbase.vector_store")
+
+def _chunk_id(chunk: Chunk, index: int) -> str:
+    """Deterministic ID so re-indexing the same content doesn't duplicate it."""
+    key = f"{chunk.metadata.get('source')}|{chunk.metadata.get('page')}|{index}|{chunk.text[:50]}"
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
 
 
-class VectorStore:
-    def __init__(self, persist_path: str):
-        self.client = chromadb.PersistentClient(path=persist_path)
-        collections = self.client.list_collections()
-        existing_names = {
-            item.name if hasattr(item, "name") else str(item)
-            for item in collections
-        }
-        existing = self.client.get_collection(name=COLLECTION_NAME) if COLLECTION_NAME in existing_names else None
-        existing_metadata = dict(existing.metadata or {}) if existing else {}
-        if existing and existing_metadata.get("hnsw:space", "cosine") != "cosine":
-            raise RuntimeError("ChromaDB collection must use cosine distance. Recreate the vector store before starting FinBase.")
-        self.needs_reindex = existing is not None and existing_metadata.get("finbase_index_version") != INDEX_VERSION
-        collection_metadata = {
-            **existing_metadata,
-            "hnsw:space": existing_metadata.get("hnsw:space", "cosine"),
-            "finbase_index_version": INDEX_VERSION,
-            "embedding_model": MODEL_NAME,
-            "embedding_dimension": str(EMBEDDING_DIMENSION),
-        }
-        if existing is None:
-            self.collection = self.client.create_collection(
-                name=COLLECTION_NAME,
-                metadata=collection_metadata,
-            )
-        else:
-            self.collection = existing
-            if existing_metadata != collection_metadata:
-                self.collection.modify(metadata=collection_metadata)
-        self._validate_existing_embeddings()
+def _source_fingerprint(data_dir: str) -> str:
+    """
+    Hash the six PDFs' sizes + mtimes so we can detect whether the source
+    documents changed since the last indexing run, instead of blindly
+    re-indexing (or blindly skipping) every time the app starts.
+    """
+    hasher = hashlib.sha256()
+    if not os.path.isdir(data_dir):
+        return "no-data-dir"
+    for filename in sorted(os.listdir(data_dir)):
+        if not filename.lower().endswith(".pdf"):
+            continue
+        path = os.path.join(data_dir, filename)
+        stat = os.stat(path)
+        hasher.update(f"{filename}:{stat.st_size}:{int(stat.st_mtime)}".encode())
+    return hasher.hexdigest()
 
-    def _validate_existing_embeddings(self) -> None:
-        if self.collection.count() == 0:
-            return
-        sample = self.collection.get(limit=1, include=["embeddings"])
-        embeddings = sample.get("embeddings")
-        if embeddings is None or len(embeddings) == 0:
-            return
-        if len(embeddings[0]) != EMBEDDING_DIMENSION:
-            raise RuntimeError(
-                f"ChromaDB contains {len(embeddings[0])}-dimensional vectors, "
-                f"but {MODEL_NAME} requires {EMBEDDING_DIMENSION}. Re-index the documents."
-            )
 
-    def add_chunks(self, chunks: List[Dict], embeddings: List[List[float]]) -> int:
-        if len(chunks) != len(embeddings):
-            raise ValueError("Each chunk must have exactly one embedding.")
-        if not chunks:
-            return 0
-        if any(len(embedding) != EMBEDDING_DIMENSION for embedding in embeddings):
-            raise ValueError(f"All embeddings must have {EMBEDDING_DIMENSION} dimensions.")
+@lru_cache(maxsize=1)
+def get_chroma_client() -> chromadb.PersistentClient:
+    os.makedirs(settings.vector_db_path, exist_ok=True)
+    return chromadb.PersistentClient(path=settings.vector_db_path)
 
-        existing = set(self.collection.get()["ids"])
-        new_chunks = []
-        new_embeddings = []
-        seen = set()
-        for chunk, embedding in zip(chunks, embeddings):
-            chunk_id = chunk["chunk_id"]
-            if chunk_id in existing or chunk_id in seen:
-                continue
-            seen.add(chunk_id)
-            new_chunks.append(chunk)
-            new_embeddings.append(embedding)
 
-        if not new_chunks:
-            return 0
-        self.collection.add(
-            ids=[chunk["chunk_id"] for chunk in new_chunks],
-            embeddings=new_embeddings,
-            documents=[chunk["text"] for chunk in new_chunks],
-            metadatas=[
-                {
-                    "document_name": chunk["document_name"],
-                    "page_number": chunk["page_number"],
-                    "category": chunk["category"],
-                    "section_heading": chunk["section_heading"],
-                    "policy_reference": chunk["policy_reference"],
-                    "chunk_id": chunk["chunk_id"],
-                }
-                for chunk in new_chunks
-            ],
+def get_collection():
+    client = get_chroma_client()
+    return client.get_or_create_collection(
+        name=settings.vector_db_collection,
+        metadata={"hnsw:space": "cosine"},
+    )
+
+
+def is_indexed(expected_fingerprint: str | None = None) -> bool:
+    """Check whether the collection already has data and (optionally) matches
+    the current source document fingerprint."""
+    collection = get_collection()
+    count = collection.count()
+    if count == 0:
+        return False
+    if expected_fingerprint is None:
+        return True
+    try:
+        stored = collection.get(ids=["__fingerprint__"], include=["metadatas"])
+        stored_fp = (
+            stored["metadatas"][0].get("fingerprint")
+            if stored["metadatas"]
+            else None
         )
-        return len(new_chunks)
+        return stored_fp == expected_fingerprint
+    except Exception:  # noqa: BLE001
+        return False
 
-    def query(self, query_embedding: List[float], top_k: int = 4) -> List[Dict]:
-        if len(query_embedding) != EMBEDDING_DIMENSION:
-            raise ValueError(f"Query embedding must have {EMBEDDING_DIMENSION} dimensions.")
-        count = self.collection.count()
-        if count == 0:
-            return []
-        result = self.collection.query(
-            query_embeddings=[query_embedding],
-            n_results=min(top_k, count),
-            include=["documents", "metadatas", "distances"],
+
+def build_index(force: bool = False) -> int:
+    """
+    Load, clean, chunk, embed and store the six PDFs in ChromaDB.
+
+    Skips re-indexing if the source PDFs haven't changed since the last
+    run, unless force=True. Returns the number of chunks indexed.
+    """
+    fingerprint = _source_fingerprint(settings.data_dir)
+    collection = get_collection()
+
+    if not force and is_indexed(fingerprint):
+        print("[vector_store] Index is up to date — skipping re-indexing.")
+        return collection.count()
+
+    if collection.count() > 0:
+        print("[vector_store] Source documents changed — rebuilding index.")
+        client = get_chroma_client()
+        client.delete_collection(settings.vector_db_collection)
+        collection = get_collection()
+
+    raw_records = load_all_pdfs()
+    cleaned_records = clean_records(raw_records)
+    chunks = chunk_records(cleaned_records)
+
+    if not chunks:
+        raise RuntimeError("No chunks produced from the supplied PDFs.")
+
+    texts = [c.text for c in chunks]
+    embeddings = embed_texts(texts)
+    ids = [_chunk_id(c, i) for i, c in enumerate(chunks)]
+    metadatas = [c.metadata for c in chunks]
+
+    batch_size = 100
+    for start in range(0, len(ids), batch_size):
+        end = start + batch_size
+        collection.add(
+            ids=ids[start:end],
+            embeddings=embeddings[start:end],
+            documents=texts[start:end],
+            metadatas=metadatas[start:end],
         )
-        hits: List[Dict] = []
-        for chunk_id, doc, meta, distance in zip(
-            result.get("ids", [[]])[0],
-            result.get("documents", [[]])[0],
-            result.get("metadatas", [[]])[0],
-            result.get("distances", [[]])[0],
-        ):
-            item = dict(meta or {})
-            item.update({"chunk_id": chunk_id, "distance": float(distance), "text": doc})
-            hits.append(item)
-        return hits
 
-    def is_document_indexed(self, document_name: str) -> bool:
-        return bool(self.collection.get(where={"document_name": document_name})["ids"])
+    # Record the fingerprint so future starts can skip re-indexing.
+    collection.add(
+        ids=["__fingerprint__"],
+        embeddings=[[0.0] * len(embeddings[0])],
+        documents=["__fingerprint_marker__"],
+        metadatas=[{"fingerprint": fingerprint}],
+    )
 
-    def delete_document_chunks(self, document_name: str) -> None:
-        self.collection.delete(where={"document_name": document_name})
-
-    def get_all_documents(self) -> Dict[str, int]:
-        result = self.collection.get(include=["metadatas"])
-        counts: Dict[str, int] = {}
-        for metadata in result.get("metadatas") or []:
-            name = (metadata or {}).get("document_name", "unknown")
-            counts[name] = counts.get(name, 0) + 1
-        return counts
-
-    def get_collection_stats(self) -> Dict:
-        return {"total_chunks": self.collection.count(), "documents": self.get_all_documents()}
+    print(f"[vector_store] Indexed {len(ids)} chunks from {len(cleaned_records)} pages.")
+    return len(ids)
 
 
-_store: Optional[VectorStore] = None
-
-
-def get_vector_store(persist_path: str = "./chroma_db") -> VectorStore:
-    global _store
-    if _store is None:
-        _store = VectorStore(persist_path)
-    return _store
+if __name__ == "__main__":
+    n = build_index(force=True)
+    print(f"Index built with {n} chunks.")
+    print("Collection count:", get_collection().count())
