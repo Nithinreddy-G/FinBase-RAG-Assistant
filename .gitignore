@@ -22,3 +22,9 @@ frontend/.env
 .DS_Store
 .vscode/
 .idea/
+# Additional local environments
+.venv311/
+
+# Old and backup vector databases
+backend/vector_store_backup/
+backend/vector_store_old/

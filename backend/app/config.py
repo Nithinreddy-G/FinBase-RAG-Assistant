@@ -1,46 +1,105 @@
 """
 Centralized configuration for the FinBase Customer Support Assistant backend.
-Loads settings from environment variables (.env file) with sane defaults.
+Loads settings from environment variables (.env file) with sensible defaults.
 """
+
 import os
 from pathlib import Path
 from dotenv import load_dotenv
 
+# Load environment variables
 load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 class Settings:
-    # LLM
+
+    # ==========================================
+    # LLM CONFIGURATION
+    # ==========================================
+
     llm_provider: str = os.getenv("LLM_PROVIDER", "gemini")
     llm_api_key: str = os.getenv("LLM_API_KEY", "")
-    llm_model: str = os.getenv("LLM_MODEL", "gemini-1.5-flash")
+    llm_model: str = os.getenv(
+        "LLM_MODEL",
+        "gemini-3.5-flash-lite"
+    )
 
-    # Embeddings
-    embedding_model: str = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+    # ==========================================
+    # EMBEDDING CONFIGURATION
+    # ==========================================
 
-    # Vector store
-    vector_db_path: str = os.getenv("VECTOR_DB_PATH", str(BASE_DIR / "vector_store"))
-    vector_db_collection: str = os.getenv("VECTOR_DB_COLLECTION", "finbase_docs")
+    embedding_model: str = os.getenv(
+        "EMBEDDING_MODEL",
+        "all-MiniLM-L6-v2"
+    )
 
-    # Chunking / retrieval tuning
-    chunk_size: int = int(os.getenv("CHUNK_SIZE", "700"))
-    chunk_overlap: int = int(os.getenv("CHUNK_OVERLAP", "100"))
-    top_k: int = int(os.getenv("TOP_K", "4"))
-    # ChromaDB's default distance metric returns smaller = more similar.
-    # Chunks with distance above this threshold are treated as not relevant enough.
+    embedding_dimensions: int = int(
+        os.getenv("EMBEDDING_DIMENSIONS", "384")
+    )
+
+    # ==========================================
+    # VECTOR DATABASE CONFIGURATION
+    # ==========================================
+
+    vector_db_path: str = os.getenv(
+        "VECTOR_DB_PATH",
+        str(BASE_DIR / "vector_store")
+    )
+
+    vector_db_collection: str = os.getenv(
+        "VECTOR_DB_COLLECTION",
+        "finbase_docs_minilm_384"
+    )
+
+    # ==========================================
+    # DOCUMENT CHUNKING CONFIGURATION
+    # ==========================================
+
+    chunk_size: int = int(
+        os.getenv("CHUNK_SIZE", "700")
+    )
+
+    chunk_overlap: int = int(
+        os.getenv("CHUNK_OVERLAP", "100")
+    )
+
+    # ==========================================
+    # RETRIEVAL CONFIGURATION
+    # ==========================================
+
+    top_k: int = int(
+        os.getenv("TOP_K", "4")
+    )
+
+    # ChromaDB returns smaller distances for more similar results.
     relevance_distance_threshold: float = float(
         os.getenv("RELEVANCE_DISTANCE_THRESHOLD", "1.1")
     )
 
-    # CORS
-    frontend_url: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
+    # ==========================================
+    # CORS CONFIGURATION
+    # ==========================================
 
-    # Data
-    data_dir: str = os.getenv("DATA_DIR", str(BASE_DIR / "data"))
+    frontend_url: str = os.getenv(
+        "FRONTEND_URL",
+        "http://localhost:5173"
+    )
 
-    # Category metadata for the six FinBase datasets
+    # ==========================================
+    # DOCUMENT DATA DIRECTORY
+    # ==========================================
+
+    data_dir: str = os.getenv(
+        "DATA_DIR",
+        str(BASE_DIR / "data")
+    )
+
+    # ==========================================
+    # DOCUMENT CATEGORY MAPPING
+    # ==========================================
+
     category_map = {
         "sample_1.pdf": "fixed_deposits_wealth",
         "sample_2.pdf": "payments_upi",
@@ -51,4 +110,5 @@ class Settings:
     }
 
 
+# Create settings instance
 settings = Settings()
